@@ -211,7 +211,7 @@ enum {
      * them. */ \
     unsigned town_cast_first, town_cast_count; \
     /* Per channel whose water rises: its full state, two quads (what it \
-     * shows, the surface over it) after those; bit i: box i is full. */ \
+     * shows) after those; bit i: box i is full. */ \
     unsigned town_flood_first; \
     uint64_t town_flooded; \
     /* Per tile of the town, the words of what its pictures show (as built, \
@@ -1847,40 +1847,6 @@ static const char kTownFragment[] =
     "    o_colour = town_finish(far, v_wp);\n"
     "    return;\n"
     "  }\n"
-    /* The water surface: drifting with the flow, in cells of two pixels;
-     * not that of another room. */
-    "  if (kind == 9) {\n"
-    "    if (hidden_at(vec2(v_wp.x, v_wp.z - v_wp.y))) discard;\n"
-    "    vec2 f = v_n.xz;\n"
-    "    float fl = length(f);\n"
-    "    f = fl > 0.01 ? f / fl : vec2(0.0, 1.0);\n"
-    "    vec2 g = vec2(-f.y, f.x);\n"
-    "    vec2 cell = floor(v_uv / 2.0) * 2.0 + 1.0;\n"
-    "    float cyc = 8.0, speed = 2.2;\n"
-    "    float ph0 = fract(u_time / cyc), ph1 = fract(u_time / cyc + 0.5);\n"
-    "    float w0 = 1.0 - abs(2.0 * ph0 - 1.0), w1 = 1.0 - w0;\n"
-    "    float wv[2];\n"
-    "    for (int i = 0; i < 2; i++) {\n"
-    "      vec2 q = cell - f * ((i == 0 ? ph0 : ph1) * cyc * speed) +\n"
-    "               (i == 0 ? vec2(0.0) : vec2(37.0, 19.0));\n"
-    "      float al = dot(q, f), ac = dot(q, g);\n"
-    "      wv[i] = 0.6 * sin(ac * 0.45 + 0.9 * sin(al * 0.05) + u_time * 0.3)\n"
-    "            + 0.5 * sin(al * 0.16 + ac * 0.11 - u_time * 0.2)\n"
-    "            + 0.4 * sin(al * 0.09 - ac * 0.21 + u_time * 0.15);\n"
-    "    }\n"
-    "    float w = (wv[0] * w0 + wv[1] * w1) / sqrt(w0 * w0 + w1 * w1);\n"
-    "    vec3 rgb = vec3(0.06, 0.17, 0.32);\n"
-    "    float a = 0.30;\n"
-    "    if (w > 1.22) { rgb = vec3(0.42, 0.62, 0.82); a = 0.46; }\n"
-    "    else if (w > 0.95) { rgb = vec3(0.17, 0.34, 0.54); a = 0.37; }\n"
-    "    else if (w < -1.15) { rgb = vec3(0.03, 0.10, 0.21); a = 0.36; }\n"
-    "    float sp = hash(cell + floor(u_time * 1.2 + hash(cell) * 7.0));\n"
-    "    if (sp > 0.997 && w > 0.7) { rgb = vec3(0.90, 0.96, 1.0); a = 0.8; }\n"
-    "    vec3 lin = rgb * rgb;\n"
-    "    lin *= sunshine(v_wp, vec3(0.0, 1.0, 0.0), false, false);\n"
-    "    o_colour = vec4(town_finish(lin, v_wp).rgb, a);\n"
-    "    return;\n"
-    "  }\n"
     "  vec2 at;\n"
     "  vec4 c = atlas(v_uv, v_tex, at);\n"
     /* The rock round a cave's rooms (12): it always covers. Black, or by a
@@ -1892,8 +1858,6 @@ static const char kTownFragment[] =
     "  }\n"
     "  if (c.a < 0.5 || hidden_face(floor(at), kind == 1, v_wp)) discard;\n"
     "  vec3 rgb = c.rgb / c.a;\n"
-    /* The drawn water lies under the surface. */
-    "  if (kind == 8 && u_plain < 0.5) rgb *= 0.9;\n"
     "  vec3 lin = rgb * rgb;\n"
     "  if (u_plain < 0.5) {\n"
     "    vec3 light =\n"
@@ -3844,7 +3808,7 @@ enum {
     TOWN_HEIGHT_SIZE = 2048,
     TOWN_CAST_SIZE = 2048,
     TOWN_FAR_VERTICES = 24,
-    TOWN_FLOOD_VERTICES = 12,    /* a full channel: its picture, its surface */
+    TOWN_FLOOD_VERTICES = 6,     /* a full channel: its picture */
 };
 
 typedef struct TownMat {
@@ -4079,16 +4043,14 @@ static bool TownScissor(const TownMat *mvp, const float box[6], int size,
     return true;
 }
 
-/* The channels that are full now: what they show, or the surface over it. */
-static void DrawFloods(const Lufia2Hd2dTown *town, bool surface) {
+/* The channels that are full now, level with the floor. */
+static void DrawFloods(const Lufia2Hd2dTown *town) {
     for (unsigned i = 0; i < town->flood_count; i++)
-        if ((s_gl.town_flooded >> i & 1u) &&
-            (!surface ||
-             town->floods[(size_t)i * LUFIA2_HD2D_TOWN_FLOOD + 8u]))
+        if (s_gl.town_flooded >> i & 1u)
             glDrawArrays(GL_TRIANGLES,
                          (GLint)(s_gl.town_flood_first +
-                                 i * TOWN_FLOOD_VERTICES +
-                                 (surface ? 6u : 0u)), 6);
+                                 i * TOWN_FLOOD_VERTICES),
+                         TOWN_FLOOD_VERTICES);
 }
 
 /* Renders the town into the depth map `texture` (0: one is taken) seen
@@ -4138,7 +4100,7 @@ static GLuint TownDepthMap(const Lufia2Hd2dTown *town, const TownMat *mvp,
     glBindTexture(GL_TEXTURE_2D_ARRAY, s_gl.town_atlas);
     glBindVertexArray(s_gl.town_vao);
     glDrawArrays(GL_TRIANGLES, 0, (GLsizei)town->surface_from);
-    DrawFloods(town, false);
+    DrawFloods(town);
     if (casters && s_gl.town_cast_count)
         glDrawArrays(GL_TRIANGLES, (GLint)s_gl.town_cast_first,
                      (GLsizei)s_gl.town_cast_count);
@@ -4372,7 +4334,7 @@ static bool StartTown(const Lufia2Hd2dTown *town) {
         memcpy(v + (size_t)TOWN_FAR_VERTICES * stride, town->casters,
                (size_t)s_gl.town_cast_count * stride * sizeof(float));
     /* A channel full of water, level with the floor: the map's picture as
-     * it lies there, and the moving surface a hair over it. */
+     * it lies there. */
     s_gl.town_flood_first = s_gl.town_cast_first + s_gl.town_cast_count;
     s_gl.town_flooded = 0;
     for (unsigned i = 0; i < town->flood_count; i++) {
@@ -4381,17 +4343,14 @@ static bool StartTown(const Lufia2Hd2dTown *town) {
         float *out = v + ((size_t)TOWN_FAR_VERTICES + s_gl.town_cast_count +
                           (size_t)i * TOWN_FLOOD_VERTICES) * stride;
         for (int k = 0; k < TOWN_FLOOD_VERTICES; k++, out += stride) {
-            const int c = kOrder[k % 6];
-            const bool surface = k >= 6;
+            const int c = kOrder[k];
             memset(out, 0, stride * sizeof(float));
             out[0] = out[3] = 8.0f * (float)(c == 1 || c == 2 ? b[2] : b[0]);
             out[2] = out[4] = 8.0f * (float)(c < 2 ? b[3] : b[1]);
-            out[1] = surface ? 0.25f : 0.0f;
             out[5] = 4.0f;
-            out[surface ? 8 : 7] = 1.0f;
-            out[9] = (float)(surface ? LUFIA2_HD2D_TOWN_SURFACE
-                             : b[8]  ? LUFIA2_HD2D_TOWN_WATER
-                                     : LUFIA2_HD2D_TOWN_GROUND);
+            out[7] = 1.0f;
+            out[9] = (float)(b[8] ? LUFIA2_HD2D_TOWN_WATER
+                                  : LUFIA2_HD2D_TOWN_GROUND);
         }
     }
     glGenVertexArrays(1, &s_gl.town_vao);
@@ -6018,7 +5977,7 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
     }
     glBindVertexArray(s_gl.town_vao);
     glDrawArrays(GL_TRIANGLES, 0, (GLsizei)s_gl.town_surface_from);
-    DrawFloods(town, false);
+    DrawFloods(town);
     if (!plain && !room)
         glDrawArrays(GL_TRIANGLES, (GLint)s_gl.town_vertices,
                      TOWN_FAR_VERTICES);
@@ -6064,23 +6023,6 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
         DrawBatch(&s_gl.town_actor, s_batches.actors, actor_vertices);
     }
 
-    /* The water surface, see-through, over what lies under it; the blur
-     * kept in the target's alpha stays that of the bottom. */
-    if (!plain && s_gl.town_vertices > s_gl.town_surface_from) {
-        glEnable(GL_CULL_FACE);
-        glEnable(GL_BLEND);
-        glBlendEquation(GL_FUNC_ADD);
-        glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO,
-                            GL_ONE);
-        glDepthMask(GL_FALSE);
-        glUseProgram(s_gl.town.id);
-        glBindVertexArray(s_gl.town_vao);
-        glDrawArrays(GL_TRIANGLES, (GLint)s_gl.town_surface_from,
-                     (GLsizei)(s_gl.town_vertices - s_gl.town_surface_from));
-        DrawFloods(town, true);
-        glDepthMask(GL_TRUE);
-        glDisable(GL_BLEND);
-    }
     glDisable(GL_CULL_FACE);
     glDisable(GL_DEPTH_TEST);
     glBindVertexArray(0);

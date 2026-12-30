@@ -59,7 +59,8 @@ typedef struct Lufia2Hd2dTown {
     /* `textures` layers of `tex_w` x `tex_h` RGBA8, straight alpha. */
     unsigned textures, tex_w, tex_h;
     const uint8_t *texels;
-    /* Triangles; those from `surface_from` on are the water surface. */
+    /* Triangles; those from `surface_from` on are the water surface,
+     * which is not drawn: water is the drawn tiles alone. */
     unsigned vertices, surface_from;
     const float *v;
     /* Whether any triangle is furniture walked over (LUFIA2_HD2D_TOWN_WALK). */
