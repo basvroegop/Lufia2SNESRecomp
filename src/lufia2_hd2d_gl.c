@@ -1758,8 +1758,10 @@ static const char kTownVertex[] =
      * the eye just as the rim is: on screen it ends where the rim begins,
      * however low the eye looks, the two meeting without a seam. */
     "  bool pull = (int(a_kind + 0.5) & 64) != 0;\n"
-    "  if (k == 11 && a_pos.y > 0.0) {\n"
-    "    p = vec3(a_pos.x, 0.0, a_nrm.y);\n"
+    /* On a storey (map 07) that foot is as high as the storey: as far as
+     * it lies from its picture row. The lower corners hold 0 there. */
+    "  if (k == 11 && a_pos.y > 0.0 && a_nrm.y > 0.0) {\n"
+    "    p = vec3(a_pos.x, a_nrm.y - (a_pos.z - a_pos.y), a_nrm.y);\n"
     "    pull = true;\n"
     "  }\n"
     /* A tree drawn as a sprite turns round its trunk to the eye. */
