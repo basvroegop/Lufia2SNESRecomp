@@ -652,6 +652,13 @@ static bool CellHidden(int x, int y) {
     return held->hidden[y * wide + x] != 0;
 }
 
+/* The game keeps the look of its first 40 actors; what comes after them is
+ * a thing the party uses (a bomb, whose dark lower half went for a shadow). */
+static bool LooksLikeCharacter(const uint8_t *wram, unsigned slot) {
+    return slot < 40u &&
+           Lufia2Hd2dShadowIsCharacter(wram[WRAM_ACTOR_LOOK + slot]);
+}
+
 /* A field's sprites, where they really are. OAM holds nine bits of column
  * and eight of row, which is enough for the PPU's screen and not for a view
  * that reaches past it: a head above the top row and feet below the bottom
@@ -739,7 +746,7 @@ static void DecodeFieldSprites(const Ppu *ppu, const uint8_t *wram,
         actor[actors].slot = slot;
         actor[actors].leader = slot == 0;
         actor[actors].character =
-            Lufia2Hd2dShadowIsCharacter(wram[WRAM_ACTOR_LOOK + slot]);
+            LooksLikeCharacter(wram, slot);
         actors++;
     }
 
@@ -862,8 +869,7 @@ static void DecodeFieldSprites(const Ppu *ppu, const uint8_t *wram,
             continue;
         PutFieldSprite(frame, sprite, LUFIA2_HD2D_OAM_SLOTS + n,
                        entry->attribute, entry->x, entry->y,
-                       !Lufia2Hd2dShadowIsCharacter(
-                           wram[WRAM_ACTOR_LOOK + entry->actor]),
+                       !LooksLikeCharacter(wram, entry->actor),
                        (int)entry->actor,
                        map_y - map->camera_y - 1 + ACTOR_FEET_ROWS);
     }
@@ -1162,12 +1168,66 @@ static void ReadFlash(const Ppu *ppu, unsigned map_id, uint32_t serial,
                         (float)(fixed >> (c * 5) & 31u) / 31.0f) * share;
 }
 
+/* The map's own word for a lower layer that is a far view ($7F:D020): it
+ * scrolls at a quarter of the camera's pace. */
+static bool HasFarView(const uint8_t *wram) {
+    enum { FIELD_LAYERS_WORD = 0x1d020, FAR_VIEW = 0x1102 };
+    return Word(wram + FIELD_LAYERS_WORD) == FAR_VIEW;
+}
+
+/* The far view over the picture. It is painted a little wider than the
+ * game's window ever shows; where a wide picture looks past its edge, it
+ * goes on mirrored. */
+static void ReadFarView(const Ppu *ppu, Lufia2Hd2dField *field, int native_x) {
+    static uint16_t words[LUFIA2_HD2D_FAR_WIDE * LUFIA2_HD2D_FAR_HIGH];
+    const int first = (int)ppu->hScroll[1] - native_x;
+    const int top = (int)ppu->vScroll[1] + 1;
+    const int x0 = (first >> 3) - 1, y0 = (top >> 3) - 1;
+    const int inside = ((int)ppu->hScroll[1] >> 3) + 16;
+    for (int row = 0; row < LUFIA2_HD2D_FAR_HIGH; row++) {
+        const int y = y0 + row;
+        int left = inside, right = inside;
+        while (left > x0 && left > 0 &&
+               (Lufia2FieldMapTile(1, left - 1, y) & TILE_NUMBER))
+            left--;
+        while (right < x0 + LUFIA2_HD2D_FAR_WIDE &&
+               (Lufia2FieldMapTile(1, right + 1, y) & TILE_NUMBER))
+            right++;
+        for (int col = 0; col < LUFIA2_HD2D_FAR_WIDE; col++) {
+            int x = x0 + col;
+            const bool past = x < left || x > right;
+            if (x < left)
+                x = 2 * left - 1 - x;
+            else if (x > right)
+                x = 2 * right + 1 - x;
+            uint16_t word = Lufia2FieldMapTile(1, x, y);
+            if (past)
+                word ^= 0x4000u;          /* left to right */
+            words[row * LUFIA2_HD2D_FAR_WIDE + col] = word;
+        }
+    }
+    field->far = words;
+    /* The scroll is the camera's over four, cut to a whole pixel. */
+    field->far_x = (float)(first - x0 * 8) +
+                   (float)(ppu->hScroll[0] & 3u) * 0.25f;
+    field->far_y = (float)(top - y0 * 8) +
+                   (float)(ppu->vScroll[0] & 3u) * 0.25f;
+}
+
 static bool CaptureField(const Ppu *ppu, const uint8_t *wram,
                          Lufia2Hd2dFrame *frame, uint32_t serial) {
+    static uint8_t shown_map;
     Lufia2Hd2dField *field = &frame->field;
     Lufia2FieldMap map;
-    if (ppu->hScroll[1] != ppu->hScroll[0] ||
-        ppu->vScroll[1] != ppu->vScroll[0] ||
+    const bool loading = Lufia2MapLoadInProgress() || !wram[WRAM_MAP_ID];
+    /* While the next map comes in, the last one's view stays. */
+    const bool far =
+        loading ? s_field_shown.valid && s_field_shown.field.far &&
+                      s_field_shown.serial + 1u == serial
+                : HasFarView(wram) &&
+                      Lufia2Hd2dTownFor(wram[WRAM_MAP_ID]) != NULL;
+    if ((!far && (ppu->hScroll[1] != ppu->hScroll[0] ||
+                  ppu->vScroll[1] != ppu->vScroll[0])) ||
         (ppu->screenEnabled[0] & 0x13u) != 0x13u) {
         /* Water that sinks: one layer goes down, nothing else is off. */
         return ppu->hScroll[1] == ppu->hScroll[0] &&
@@ -1191,8 +1251,7 @@ static bool CaptureField(const Ppu *ppu, const uint8_t *wram,
 
     /* The map's number is that of the next map from the moment a door is
      * touched; the one on the screen is the last one that was loaded. */
-    static uint8_t shown_map;
-    if (!Lufia2MapLoadInProgress() && wram[WRAM_MAP_ID])
+    if (!loading)
         shown_map = wram[WRAM_MAP_ID];
     const uint8_t map_id = shown_map;
     uint16_t calm[128];
@@ -1231,7 +1290,7 @@ static bool CaptureField(const Ppu *ppu, const uint8_t *wram,
                               (size_t)(tx - tile_x0);
             const int screen_x = tx * 8 - map.camera_x;
             const int screen_y = ty * 8 - map_y;
-            if (screen_x >= FIELD_SAFE_X0 && screen_x + 8 <= FIELD_SAFE_X1 &&
+            if (!far && screen_x >= FIELD_SAFE_X0 && screen_x + 8 <= FIELD_SAFE_X1 &&
                 screen_y >= FIELD_SAFE_Y0 && screen_y + 8 <= FIELD_SAFE_Y1) {
                 const unsigned ring = (((unsigned)ty & 31u) << 5) |
                                       ((unsigned)tx & 31u);
@@ -1291,6 +1350,8 @@ static bool CaptureField(const Ppu *ppu, const uint8_t *wram,
         field->cells_wide = map.width;
         field->cells_high = map.height;
     }
+    if (far)
+        ReadFarView(ppu, field, (int)frame->native_x);
     FindWater(field);
     s_field_shown.valid = true;
     s_field_shown.serial = serial;
@@ -1449,7 +1510,7 @@ static void StageReach(const Ppu *ppu) {
 }
 
 /* Where the map stood in its last picture. */
-static unsigned s_map_scroll[2];
+static unsigned s_map_scroll[3];
 
 /* On its way into a battle the game puts its sprites into the map's layers,
  * lets every line of those wave and fades them out (user, 2026-12-30: "bij
@@ -1463,7 +1524,7 @@ static bool HoldForBattle(const Ppu *ppu, uint32_t serial) {
         s_frame.serial + 1u != serial || PPU_forcedBlank(ppu) ||
         s_field_shown.generation != Lufia2MapLoadGeneration() ||
         ppu->vScroll[0] != s_map_scroll[1] ||
-        ppu->vScroll[1] != s_map_scroll[1])
+        ppu->vScroll[1] != s_map_scroll[2])
         return false;
     /* First without its sprites, in their mode; then in Mode 2. */
     if (!s_frame.waved)
@@ -1572,6 +1633,7 @@ void Lufia2Hd2dEndFrame(Ppu *ppu, const uint8_t *wram, const uint8_t *flat,
     s_frame.serial = serial;
     s_map_scroll[0] = ppu->hScroll[0];
     s_map_scroll[1] = ppu->vScroll[0];
+    s_map_scroll[2] = ppu->vScroll[1];
     s_frame.brightness =
         PPU_forcedBlank(ppu) ? 0u : (uint8_t)PPU_brightness(ppu);
 

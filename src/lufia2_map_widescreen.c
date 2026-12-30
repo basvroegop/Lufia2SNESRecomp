@@ -1856,8 +1856,14 @@ static bool ReadFieldMap(const Ppu *ppu, Lufia2FieldMap *field,
     unsigned matched = 0;
     for (int bg = 0; bg < 2; bg++) {
         const uint16_t map_base = (uint16_t)PPU_bgTilemapAdr(ppu, bg);
-        const int32_t tile_x0 = (field->camera_x >> 3) + 2;
-        const int32_t tile_y0 = ((field->camera_y + 1) >> 3) + 1;
+        /* A layer that scrolls on its own (a mountain's far view) is
+           explained by the map where its own scroll says. */
+        const int32_t dx0 = bg ? (int32_t)ppu->hScroll[1] -
+            (int32_t)ppu->hScroll[0] : 0;
+        const int32_t dy0 = bg ? (int32_t)ppu->vScroll[1] -
+            (int32_t)ppu->vScroll[0] : 0;
+        const int32_t tile_x0 = ((field->camera_x + dx0) >> 3) + 2;
+        const int32_t tile_y0 = ((field->camera_y + dy0 + 1) >> 3) + 1;
         for (int32_t dy = 0; dy < LUFIA2_FIELD_SAMPLES_Y; dy += 2) {
             for (int32_t dx = 0; dx < LUFIA2_FIELD_SAMPLES_X; dx += 2) {
                 const int32_t tile_x = tile_x0 + dx;

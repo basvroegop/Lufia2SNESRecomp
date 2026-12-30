@@ -1071,6 +1071,7 @@ enum {
 
 static uint8_t s_lower[FIELD_PIXELS * 4];
 static uint8_t s_upper[FIELD_PIXELS * 4];
+static uint8_t s_far[LUFIA2_HD2D_FAR_WIDE * LUFIA2_HD2D_FAR_HIGH * 64 * 4];
 static uint8_t s_water[FIELD_PIXELS * 4];   /* water on its way up or down */
 static Lufia2Hd2dTilePatch s_patches[LUFIA2_HD2D_TILE_PATCHES +
                                      LUFIA2_HD2D_FLOOD_PATCHES];
@@ -2739,6 +2740,16 @@ static void BuildField(const Lufia2Hd2dFrame *frame, Lufia2Hd2dScene *scene) {
         scene->ground.flash[0] = 1.0f;
     scene->ground.water = field->water ? s_water : NULL;
     scene->ground.water_low = field->water_low;
+    scene->ground.far = field->far ? s_far : NULL;
+    scene->ground.far_x = field->far_x;
+    scene->ground.far_y = field->far_y;
+    for (unsigned at = 0; field->far &&
+             at < LUFIA2_HD2D_FAR_WIDE * LUFIA2_HD2D_FAR_HIGH; at++)
+        PutTile(s_far, LUFIA2_HD2D_FAR_WIDE, at % LUFIA2_HD2D_FAR_WIDE,
+                at / LUFIA2_HD2D_FAR_WIDE,
+                Char(work.lower_chars, frame->vram,
+                     field->far[at] & TILE_NUMBER),
+                field->far[at], palette, palette[0]);
 
     /* A map built in 3D: the tiles it shows otherwise than the scene was
      * built from (a door that opened), and those the game has animated

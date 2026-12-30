@@ -53,6 +53,9 @@ enum {
      * the picture, and all of VRAM for its characters. */
     LUFIA2_HD2D_FIELD_MAX_WIDE = 128,
     LUFIA2_HD2D_FIELD_MAX_HIGH = 56,
+    /* Tiles of a far view behind a map (Lufia2Hd2dField's `far`). */
+    LUFIA2_HD2D_FAR_WIDE = 80,
+    LUFIA2_HD2D_FAR_HIGH = 30,
     LUFIA2_HD2D_VRAM_WORDS = 0x8000,
 
     /* How far past the frame the camera of a town built in 3D sees
@@ -164,6 +167,13 @@ typedef struct Lufia2Hd2dField {
      * pixels lower than that it is now. */
     const uint16_t *water;
     int water_low;
+    /* On a mountain the lower layer is no ground but the land far off, which
+     * goes by at a quarter of the map's pace: its words over the picture,
+     * LUFIA2_HD2D_FAR_WIDE by LUFIA2_HD2D_FAR_HIGH tiles, and the pixel of
+     * them (parts too) under the picture's first column and row. NULL on
+     * other maps. `lower` is then empty where the map itself has nothing. */
+    const uint16_t *far;
+    float far_x, far_y;
 } Lufia2Hd2dField;
 
 /* One OAM entry, decoded. Battle and the world map take the pixels from the
@@ -459,6 +469,10 @@ typedef struct Lufia2Hd2dGround {
      * while it stands still. */
     const uint8_t *water;
     int water_low;
+    /* The land far off, 8 pixels a tile, opaque (Lufia2Hd2dField's `far`),
+     * or NULL. */
+    const uint8_t *far;
+    float far_x, far_y;
 } Lufia2Hd2dGround;
 
 typedef struct Lufia2Hd2dScene {

@@ -281,6 +281,8 @@ static struct {
     unsigned plane_stack;        /* rows its tallest figure is carried up */
 
     /* A town in real 3D (lufia2_hd2d_town.h). */
+    Program town_far;            /* the land far off, behind a mountain */
+    GLuint far_texture;
     Program town, town_depth, town_actor, town_cast, town_contact;
     bool town_failed;
     union {                      /* the town drawn, whole or by field */
@@ -2245,6 +2247,25 @@ static bool EnsureTargets(int width, int height) {
     return true;
 }
 
+static const char kTownFarFragment[] =
+    GLSL_VERSION
+    "uniform sampler2D u_source;\n"
+    "uniform vec4 u_place;\n"      /* target -> its pixels: scale, offset */
+    "uniform vec4 u_finish;\n"     /* its size, light, blur */
+    "uniform vec4 u_flash;\n"
+    "in vec2 v_uv;\n"
+    "out vec4 o_colour;\n"
+    "void main(void) {\n"
+    "  vec2 p = v_uv * u_place.xy + u_place.zw;\n"
+    /* Sharp pixels with an even edge between them. */
+    "  vec2 w = max(fwidth(p), vec2(1e-4));\n"
+    "  vec2 q = floor(p - 0.5) + 0.5 +\n"
+    "      clamp((fract(p - 0.5) - 0.5) / w + 0.5, 0.0, 1.0);\n"
+    "  vec3 c = texture(u_source, q / u_finish.xy).rgb;\n"
+    "  c = min(c * u_flash.x + u_flash.yzw, 1.0);\n"
+    "  o_colour = vec4(c * c * u_finish.z, u_finish.w);\n"
+    "}\n";
+
 static bool EnsureReady(void) {
     if (s_gl.ready) return true;
     if (s_gl.failed) return false;
@@ -2267,6 +2288,7 @@ static bool EnsureReady(void) {
         !Link(&s_gl.up, kFullscreenVertex, kUpFragment, "bloom up") ||
         !Link(&s_gl.final, kFullscreenVertex, kFinalFragment, "final") ||
         !Link(&s_gl.blit, kBlitVertex, kBlitFragment, "blit") ||
+        !Link(&s_gl.town_far, kBlitVertex, kTownFarFragment, "town far") ||
         !Link(&s_gl.plane_bake, kFullscreenVertex, kPlaneBakeFragment,
               "plane bake") ||
         !Link(&s_gl.ground, kFullscreenVertex, kGroundFragment, "ground") ||
@@ -2327,7 +2349,7 @@ void Lufia2Hd2dGlShutdown(void) {
         if (programs[i]->id) glDeleteProgram(programs[i]->id);
     Program *town_programs[] = {&s_gl.town, &s_gl.town_depth,
                                 &s_gl.town_actor, &s_gl.town_cast,
-                                &s_gl.town_contact};
+                                &s_gl.town_contact, &s_gl.town_far};
     for (size_t i = 0; i < 5; i++)
         if (town_programs[i]->id) glDeleteProgram(town_programs[i]->id);
     DropTown();
@@ -2355,6 +2377,7 @@ void Lufia2Hd2dGlShutdown(void) {
     if (s_gl.depth) glDeleteRenderbuffers(1, &s_gl.depth);
     free(s_gl.cards);
     if (s_gl.texture[0]) glDeleteTextures(3, s_gl.texture);
+    if (s_gl.far_texture) glDeleteTextures(1, &s_gl.far_texture);
     if (s_gl.quad_vbo) glDeleteBuffers(1, &s_gl.quad_vbo);
     if (s_gl.quad_vao) glDeleteVertexArrays(1, &s_gl.quad_vao);
     if (s_gl.empty_vao) glDeleteVertexArrays(1, &s_gl.empty_vao);
@@ -6353,6 +6376,74 @@ static void MoveBalloon(const Lufia2Hd2dScene *scene,
     finish->face_dy = floorf(dy / sy + 0.5f) * sy;
 }
 
+/* How high the camera looks: on a mountain, whose terraces lie hundreds of
+ * pixels up, as high as the party stands, and it climbs along with it. On
+ * other maps at the ground, 0: a pit or a podium there is no more than a
+ * step. */
+static float TownClimbed(const Lufia2Hd2dTown *town, const Lufia2Hd2dScene *scene,
+                         const Lufia2Hd2dGround *ground) {
+    static float high;
+    static uint32_t seen;
+    static unsigned map_id;
+    if (!ground->far)
+        return 0.0f;
+    const float to =
+        TownStandLift(town, (float)ground->party_x + 8.0f,
+                      (float)ground->party_y + kTownPartyFeet);
+    const uint32_t frames = scene->serial - seen;
+    if (map_id != town->map_id || frames > 30u || scene->brightness < 0.05f)
+        high = to;
+    else if (frames)
+        high += (to - high) * (1.0f - powf(0.88f, (float)frames));
+    if (fabsf(to - high) < 0.05f)
+        high = to;
+    seen = scene->serial;
+    map_id = town->map_id;
+    return high;
+}
+
+/* The land far off (Lufia2Hd2dField's `far`) behind everything, where the
+ * game's own picture has it. */
+static void DrawFarView(const Lufia2Hd2dScene *scene,
+                        const Lufia2Hd2dView *view,
+                        const Lufia2Hd2dGround *ground, float lit, float blur) {
+    const float wide = (float)(LUFIA2_HD2D_FAR_WIDE * 8);
+    const float high = (float)(LUFIA2_HD2D_FAR_HIGH * 8);
+    glActiveTexture(GL_TEXTURE0);
+    if (!s_gl.far_texture) {
+        glGenTextures(1, &s_gl.far_texture);
+        glBindTexture(GL_TEXTURE_2D, s_gl.far_texture);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_MIRRORED_REPEAT);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
+    glBindTexture(GL_TEXTURE_2D, s_gl.far_texture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, LUFIA2_HD2D_FAR_WIDE * 8,
+                 LUFIA2_HD2D_FAR_HIGH * 8, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                 ground->far);
+    const float sx = (float)scene->width / (float)view->content_width;
+    const float sy = (float)scene->height / (float)view->content_height;
+    const float place[4] = {
+        (float)view->drawable_width * sx, (float)view->drawable_height * sy,
+        ground->far_x - (float)view->content_x * sx,
+        ground->far_y - (float)(view->drawable_height - view->content_y -
+                                view->content_height) * sy};
+    const float finish[4] = {wide, high, lit, blur};
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_BLEND);
+    glDepthMask(GL_FALSE);
+    glUseProgram(s_gl.town_far.id);
+    Set1i(&s_gl.town_far, "u_source", 0);
+    glUniform4fv(Uniform(&s_gl.town_far, "u_place"), 1, place);
+    glUniform4fv(Uniform(&s_gl.town_far, "u_finish"), 1, finish);
+    glUniform4fv(Uniform(&s_gl.town_far, "u_flash"), 1, ground->flash);
+    glBindVertexArray(s_gl.empty_vao);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glDepthMask(GL_TRUE);
+}
+
 static bool DrawTown(const Lufia2Hd2dScene *scene,
                      const Lufia2Hd2dView *view, Finish *finish,
                      const Lufia2Hd2dTown *town) {
@@ -6394,8 +6485,10 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
     const bool plain = look && !strcmp(look, "game");
 
     /* Where the party stands: the picture's middle column, its row. */
-    const float focus_point[3] = {(float)ground->map_x + wide * 0.5f, 0.0f,
-                                  (float)ground->map_y + kFieldPartyRow};
+    const float climbed = plain ? 0.0f : TownClimbed(town, scene, ground);
+    const float focus_point[3] = {
+        (float)ground->map_x + wide * 0.5f, climbed,
+        (float)ground->map_y + kFieldPartyRow + climbed};
     TownMat mvp;
     float eye[3] = {0.0f, 0.0f, 0.0f};
     float dist;
@@ -6440,7 +6533,8 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
     /* The lens is sharpest just above the party's feet. */
     float focus[4];
     {
-        const float chest[3] = {focus_point[0], 14.0f, focus_point[2]};
+        const float chest[3] = {focus_point[0], climbed + 14.0f,
+                                focus_point[2]};
         float ndc[3];
         TownProject(&mvp, chest, ndc);
         focus[0] = ndc[1] * 0.5f + 0.5f;
@@ -6667,6 +6761,8 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
     glClearDepth(1.0);
     glDepthMask(GL_TRUE);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    if (ground->far)
+        DrawFarView(scene, view, ground, lit, plain ? 0.0f : 0.4f * focus[3]);
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LEQUAL);
     glEnable(GL_CULL_FACE);
@@ -6733,7 +6829,7 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
     glDrawArrays(GL_TRIANGLES, 0, (GLsizei)s_gl.town_surface_from);
     DrawFloods(town);
     DrawMovingWater(town);
-    if (!plain && !room)
+    if (!plain && !room && !ground->far)
         glDrawArrays(GL_TRIANGLES, (GLint)s_gl.town_vertices,
                      TOWN_FAR_VERTICES);
 
