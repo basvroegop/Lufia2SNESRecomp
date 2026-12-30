@@ -5289,6 +5289,16 @@ static void PutTownTile(const Lufia2Hd2dTown *town, int tx, int ty,
     PutTownTiles(town, tx, ty, 1, &patch);
 }
 
+/* Whether the game shows another tile here than the scene was built from. An
+ * empty upper tile that only turned its priority bit looks the same: a bomb
+ * that opens a wall does that to the row over the hole. */
+static bool TownTileChanged(const Lufia2Hd2dTown *town, size_t t) {
+    const uint32_t built =
+        ((uint32_t)town->tile_lower[t] << 16) | town->tile_upper[t];
+    const uint32_t other = s_gl.town_shown[t] ^ built;
+    return other && !(other == 0x2000u && !(built & 0x03ffu));
+}
+
 /* A door that opened is drawn anew in the face it stands in; who walks in
  * stands behind that face, where the game draws them in the doorway. How
  * far in front of them that face is: the run of tiles drawn anew from
@@ -5306,9 +5316,7 @@ static float TownDoorLift(const Lufia2Hd2dTown *town, float map_x,
     int y = ty;
     while (y < (int)town->tiles_high && !Lufia2Hd2dTownFloods(town, tx, y)) {
         const size_t t = (size_t)y * town->tiles_wide + (size_t)tx;
-        const uint32_t built =
-            ((uint32_t)town->tile_lower[t] << 16) | town->tile_upper[t];
-        if (s_gl.town_shown[t] == built || !(town->tile_drawn[t] & 0x0eu))
+        if (!TownTileChanged(town, t) || !(town->tile_drawn[t] & 0x0eu))
             break;
         y++;
     }
@@ -5358,12 +5366,10 @@ static float TownLintel(const Lufia2Hd2dTown *town, float map_x,
     bool opened = false;
     for (; y < (int)town->tiles_high && below <= UNDER; y++, below++) {
         const size_t t = (size_t)y * town->tiles_wide + (size_t)tx;
-        const uint32_t built =
-            ((uint32_t)town->tile_lower[t] << 16) | town->tile_upper[t];
         if (!(town->tile_drawn[t] & 0x0eu) ||
             Lufia2Hd2dTownFloods(town, tx, y))
             break;
-        if (s_gl.town_shown[t] != built) {
+        if (TownTileChanged(town, t)) {
             opened = true;
             break;
         }
@@ -5379,11 +5385,15 @@ static float TownLintel(const Lufia2Hd2dTown *town, float map_x,
     }
     while (y > 0) {
         const size_t t = (size_t)(y - 1) * town->tiles_wide + (size_t)tx;
-        const uint32_t built =
-            ((uint32_t)town->tile_lower[t] << 16) | town->tile_upper[t];
-        if (s_gl.town_shown[t] == built)
-            return (town->tile_upper[t] | town->tile_lower[t]) & 0x2000u
-                       ? (float)y * 8.0f : -1.0f;
+        if (!TownTileChanged(town, t)) {
+            if (!((town->tile_upper[t] | town->tile_lower[t]) & 0x2000u))
+                return -1.0f;
+            /* The hole's own top tile may cover a sprite too: its ragged
+             * edge, most of it stone. */
+            const uint32_t top = s_gl.town_shown[t + town->tiles_wide];
+            const bool edge = (top & 0x2000u) && (top & 0x03ffu);
+            return (float)y * 8.0f + (edge ? 5.0f : 0.0f);
+        }
         /* The ground behind changed too: a wall that opened from top to
          * bottom, nothing over it. */
         if (!(town->tile_drawn[t] & 0x0eu))
@@ -6358,10 +6368,14 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
              * climb the door's face as it walks in, seen by this camera;
              * so it comes nearer along this camera's own rays, scaled about
              * the eye: the same picture, only in front. Its shadow stays. */
-            float ahead =
-                aloft ? 0.0f
-                      : TownDoorLift(town, pivot, south + foot) -
-                            fmaxf(raised, 0.0f);
+            float ahead = aloft ? 0.0f
+                                : TownDoorLift(town, pivot, south + foot);
+            /* The face stands on the floor before it, raised like it. */
+            if (ahead > 0.0f)
+                ahead += fmaxf(TownStandLift(town, pivot,
+                                             south + foot + ahead + 4.0f),
+                               0.0f);
+            ahead -= fmaxf(raised, 0.0f);
             if (actor->loose && !(stand > 0.0f))
                 ahead = fmaxf(ahead, TownLooseLift(town, east + x0, east + x1,
                                                    south + foot));
