@@ -1618,6 +1618,11 @@ static const char kBlitFragment[] =
     "      if (sprite && sun < 1.0)\n" \
     "        sun = max(sun, sunlit(p - vec3(0.0, 0.0, FRONT_SHADE),\n" \
     "                              vec3(0.0, 0.0, 1.0)));\n" \
+    /* Where a front wall steps back its corner's shade reaches further in \
+     * (map 42, a statue's foot); a wall at the side still shades there. */ \
+    "      if (sprite && sun < 1.0)\n" \
+    "        sun = max(sun, sunlit(p - vec3(0.0, 0.0, 2.0 * FRONT_SHADE),\n" \
+    "                              vec3(0.0, 0.0, 1.0)));\n" \
     /* Of a front wall two floors high (map 1B) the shade is twice as long, \
      * and what lies behind may be a floor higher: seen from that floor. Not \
      * of a wall at the side, whose shade ends a step to the right. */ \
