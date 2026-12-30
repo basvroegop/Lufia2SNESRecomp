@@ -216,7 +216,7 @@ def tail(f, r):
     if not (words[0] == r.words[0]).all() or not (words[1] == r.words[1]).all():
         raise SystemExit('the scene was built from another map than the ROM holds')
     out = f.read(n)
-    sizes = {b'STD1': 10, b'CST1': 40, b'DOR1': 16, b'FIR1': 8, b'BND1': 4, b'CUT1': 16, b'UPR1': 8}
+    sizes = {b'STD1': 10, b'CST1': 40, b'DOR1': 16, b'FIR1': 8, b'BND1': 4, b'CUT1': 16, b'UPR1': 8, b'FLD1': 20}
     while True:
         tag = f.read(4)
         if not tag:

@@ -367,7 +367,12 @@ typedef struct Lufia2Hd2dTilePatch {
  * dozen, a canal a few hundred; more than LUFIA2_HD2D_MOVED_PATCHES at once
  * is a palette fading or the characters of another map, and none of them
  * is drawn anew. */
-enum { LUFIA2_HD2D_TILE_PATCHES = 64, LUFIA2_HD2D_MOVED_PATCHES = 512 };
+enum {
+    LUFIA2_HD2D_TILE_PATCHES = 64,
+    LUFIA2_HD2D_MOVED_PATCHES = 512,
+    /* Besides these: the tiles of a channel the party fills with water. */
+    LUFIA2_HD2D_FLOOD_PATCHES = 1024
+};
 
 typedef struct Lufia2Hd2dGround {
     /* Premultiplied RGBA8888 at full brightness, `tiles_wide * 8` by

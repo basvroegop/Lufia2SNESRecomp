@@ -848,7 +848,8 @@ enum {
 
 static uint8_t s_lower[FIELD_PIXELS * 4];
 static uint8_t s_upper[FIELD_PIXELS * 4];
-static Lufia2Hd2dTilePatch s_patches[LUFIA2_HD2D_TILE_PATCHES];
+static Lufia2Hd2dTilePatch s_patches[LUFIA2_HD2D_TILE_PATCHES +
+                                     LUFIA2_HD2D_FLOOD_PATCHES];
 static Lufia2Hd2dTilePatch s_moved[LUFIA2_HD2D_MOVED_PATCHES];
 static uint8_t s_relief[FIELD_PIXELS * 4];
 /* Height of a room's walls at each pixel of the window. */
@@ -2319,7 +2320,7 @@ static void BuildField(const Lufia2Hd2dFrame *frame, Lufia2Hd2dScene *scene) {
             const bool watched = WatchDrawn(field, frame->vram, built);
             const int x0 = (field->origin_x + field->map_x) / 8;
             const int y0 = (field->origin_y + field->map_y) / 8;
-            unsigned n = 0, m = 0;
+            unsigned n = 0, m = 0, flooded = 0;
             bool known = true, over = false;
             for (unsigned ty = 0; known && ty < high; ty++)
                 for (unsigned tx = 0; tx < wide; tx++) {
@@ -2341,7 +2342,12 @@ static void BuildField(const Lufia2Hd2dFrame *frame, Lufia2Hd2dScene *scene) {
                         continue;
                     Lufia2Hd2dTilePatch *p;
                     if (!as_built) {
-                        if (n == LUFIA2_HD2D_TILE_PATCHES) {
+                        const bool flood =
+                            flooded < LUFIA2_HD2D_FLOOD_PATCHES &&
+                            Lufia2Hd2dTownFloods(built, mx, my);
+                        flooded += flood;
+                        if (!flood &&
+                            n - flooded == LUFIA2_HD2D_TILE_PATCHES) {
                             known = false;
                             break;
                         }

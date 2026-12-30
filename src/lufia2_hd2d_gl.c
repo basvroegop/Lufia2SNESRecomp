@@ -210,6 +210,10 @@ enum {
      * the buffer after the land beyond; only the key light's map draws \
      * them. */ \
     unsigned town_cast_first, town_cast_count; \
+    /* Per channel whose water rises: its full state, two quads (what it \
+     * shows, the surface over it) after those; bit i: box i is full. */ \
+    unsigned town_flood_first; \
+    uint64_t town_flooded; \
     /* Per tile of the town, the words of what its pictures show (as built, \
      * or drawn anew by PatchTown), the frame a patch last asked for it, and \
      * whether it has been drawn anew at all. */ \
@@ -3840,6 +3844,7 @@ enum {
     TOWN_HEIGHT_SIZE = 2048,
     TOWN_CAST_SIZE = 2048,
     TOWN_FAR_VERTICES = 24,
+    TOWN_FLOOD_VERTICES = 12,    /* a full channel: its picture, its surface */
 };
 
 typedef struct TownMat {
@@ -4074,6 +4079,18 @@ static bool TownScissor(const TownMat *mvp, const float box[6], int size,
     return true;
 }
 
+/* The channels that are full now: what they show, or the surface over it. */
+static void DrawFloods(const Lufia2Hd2dTown *town, bool surface) {
+    for (unsigned i = 0; i < town->flood_count; i++)
+        if ((s_gl.town_flooded >> i & 1u) &&
+            (!surface ||
+             town->floods[(size_t)i * LUFIA2_HD2D_TOWN_FLOOD + 8u]))
+            glDrawArrays(GL_TRIANGLES,
+                         (GLint)(s_gl.town_flood_first +
+                                 i * TOWN_FLOOD_VERTICES +
+                                 (surface ? 6u : 0u)), 6);
+}
+
 /* Renders the town into the depth map `texture` (0: one is taken) seen
  * through `mvp`; `masked`, only the rooms shown; `casters`, with what only
  * throws shadow; `stale`, only the part of the map that holds that box. */
@@ -4121,6 +4138,7 @@ static GLuint TownDepthMap(const Lufia2Hd2dTown *town, const TownMat *mvp,
     glBindTexture(GL_TEXTURE_2D_ARRAY, s_gl.town_atlas);
     glBindVertexArray(s_gl.town_vao);
     glDrawArrays(GL_TRIANGLES, 0, (GLsizei)town->surface_from);
+    DrawFloods(town, false);
     if (casters && s_gl.town_cast_count)
         glDrawArrays(GL_TRIANGLES, (GLint)s_gl.town_cast_first,
                      (GLsizei)s_gl.town_cast_count);
@@ -4306,7 +4324,8 @@ static bool EnsureTownPrograms(void) {
 static bool StartTown(const Lufia2Hd2dTown *town) {
     const size_t stride = LUFIA2_HD2D_TOWN_FLOATS;
     const size_t tail = TOWN_FAR_VERTICES +
-                        (town->casters ? town->cast_count : 0u);
+                        (town->casters ? town->cast_count : 0u) +
+                        (size_t)town->flood_count * TOWN_FLOOD_VERTICES;
     float *v = (float *)malloc(tail * stride * sizeof(float));
     if (!v)
         return false;
@@ -4352,6 +4371,29 @@ static bool StartTown(const Lufia2Hd2dTown *town) {
     if (s_gl.town_cast_count)
         memcpy(v + (size_t)TOWN_FAR_VERTICES * stride, town->casters,
                (size_t)s_gl.town_cast_count * stride * sizeof(float));
+    /* A channel full of water, level with the floor: the map's picture as
+     * it lies there, and the moving surface a hair over it. */
+    s_gl.town_flood_first = s_gl.town_cast_first + s_gl.town_cast_count;
+    s_gl.town_flooded = 0;
+    for (unsigned i = 0; i < town->flood_count; i++) {
+        const uint16_t *b = town->floods + (size_t)i * LUFIA2_HD2D_TOWN_FLOOD;
+        static const int kOrder[6] = {0, 1, 2, 0, 2, 3};
+        float *out = v + ((size_t)TOWN_FAR_VERTICES + s_gl.town_cast_count +
+                          (size_t)i * TOWN_FLOOD_VERTICES) * stride;
+        for (int k = 0; k < TOWN_FLOOD_VERTICES; k++, out += stride) {
+            const int c = kOrder[k % 6];
+            const bool surface = k >= 6;
+            memset(out, 0, stride * sizeof(float));
+            out[0] = out[3] = 8.0f * (float)(c == 1 || c == 2 ? b[2] : b[0]);
+            out[2] = out[4] = 8.0f * (float)(c < 2 ? b[3] : b[1]);
+            out[1] = surface ? 0.25f : 0.0f;
+            out[5] = 4.0f;
+            out[surface ? 8 : 7] = 1.0f;
+            out[9] = (float)(surface ? LUFIA2_HD2D_TOWN_SURFACE
+                             : b[8]  ? LUFIA2_HD2D_TOWN_WATER
+                                     : LUFIA2_HD2D_TOWN_GROUND);
+        }
+    }
     glGenVertexArrays(1, &s_gl.town_vao);
     glBindVertexArray(s_gl.town_vao);
     glGenBuffers(1, &s_gl.town_vbo);
@@ -5179,7 +5221,7 @@ static float TownDoorLift(const Lufia2Hd2dTown *town, float map_x,
     if (tx >= (int)town->tiles_wide)
         return 0.0f;
     int y = ty;
-    while (y < (int)town->tiles_high) {
+    while (y < (int)town->tiles_high && !Lufia2Hd2dTownFloods(town, tx, y)) {
         const size_t t = (size_t)y * town->tiles_wide + (size_t)tx;
         const uint32_t built =
             ((uint32_t)town->tile_lower[t] << 16) | town->tile_upper[t];
@@ -5212,7 +5254,8 @@ static float TownLintel(const Lufia2Hd2dTown *town, float map_x,
         const size_t t = (size_t)y * town->tiles_wide + (size_t)tx;
         const uint32_t built =
             ((uint32_t)town->tile_lower[t] << 16) | town->tile_upper[t];
-        if (!(town->tile_drawn[t] & 0x0eu))
+        if (!(town->tile_drawn[t] & 0x0eu) ||
+            Lufia2Hd2dTownFloods(town, tx, y))
             break;
         if (s_gl.town_shown[t] != built) {
             opened = true;
@@ -5488,6 +5531,27 @@ static void PatchTown(const Lufia2Hd2dTown *town,
             drawn++;
             changed++;
         }
+    /* A channel is full while the map shows its rock as water. */
+    if (town->flood_count) {
+        uint64_t full = 0;
+        for (unsigned i = 0; i < town->flood_count; i++) {
+            const uint16_t *b =
+                town->floods + (size_t)i * LUFIA2_HD2D_TOWN_FLOOD;
+            for (unsigned y = b[5]; y < b[7]; y++)
+                for (unsigned x = b[4]; x < b[6]; x++) {
+                    const size_t t = (size_t)y * town->tiles_wide + x;
+                    if (s_gl.town_shown[t] !=
+                        (((uint32_t)town->tile_lower[t] << 16) |
+                         town->tile_upper[t]))
+                        full |= (uint64_t)1 << i;
+                }
+        }
+        if (full != s_gl.town_flooded) {
+            s_gl.town_flooded = full;
+            s_gl.town_maps_hold = false;
+            changed++;
+        }
+    }
     /* What throws shadow and what stands seen from above follow a tile
      * whose words changed (a pillar pushed away and on, a bush cut): the
      * sun's map and a room's maps are made anew, else the pillar's shadow
@@ -5954,6 +6018,7 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
     }
     glBindVertexArray(s_gl.town_vao);
     glDrawArrays(GL_TRIANGLES, 0, (GLsizei)s_gl.town_surface_from);
+    DrawFloods(town, false);
     if (!plain && !room)
         glDrawArrays(GL_TRIANGLES, (GLint)s_gl.town_vertices,
                      TOWN_FAR_VERTICES);
@@ -6012,6 +6077,7 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
         glBindVertexArray(s_gl.town_vao);
         glDrawArrays(GL_TRIANGLES, (GLint)s_gl.town_surface_from,
                      (GLsizei)(s_gl.town_vertices - s_gl.town_surface_from));
+        DrawFloods(town, true);
         glDepthMask(GL_TRUE);
         glDisable(GL_BLEND);
     }

@@ -51,6 +51,8 @@ enum { LUFIA2_HD2D_TOWN_WALK = 16 };
  * front (the builder's "behind"). */
 enum { LUFIA2_HD2D_TOWN_BEHIND = 32 };
 
+enum { LUFIA2_HD2D_TOWN_FLOOD = 10, LUFIA2_HD2D_TOWN_FLOODS = 64 };
+
 typedef struct Lufia2Hd2dTown {
     unsigned map_id;
     unsigned tiles_wide, tiles_high;
@@ -118,6 +120,15 @@ typedef struct Lufia2Hd2dTown {
      * the map shows those tiles. NULL without them. */
     const uint16_t *uprights;
     unsigned upright_count;
+    /* Water the party raises and lowers (a cave's lever): boxes of ten
+     * numbers, LUFIA2_HD2D_TOWN_FLOOD each. Map tiles x0, y0 to x1, y1
+     * (ends excluded) of a channel that lies deep as the scene was built
+     * and full, level with the floor, once the map shows a tile otherwise
+     * in the box of the next four; then 1 where the full channel shows
+     * water and 0 where it shows something else (an edge, a bridge); then
+     * nothing. NULL without them. */
+    const uint16_t *floods;
+    unsigned flood_count;
     float lo[3], hi[3];          /* bounds of all vertices */
     /* Made when the scene is loaded: the pictures premultiplied (NULL if
      * there was no room for them); per tile the box, lo then hi, of all the
@@ -217,5 +228,16 @@ void Lufia2Hd2dPerfAdd(Lufia2Hd2dPerfPart part, uint64_t from);
 /* Ends the line of a frame; `silent`, the sound frames the output has gone
  * without so far. */
 void Lufia2Hd2dPerfFrame(uint32_t frame, uint64_t silent);
+
+/* Whether a map tile lies in a channel whose water rises and falls. */
+static inline bool Lufia2Hd2dTownFloods(const Lufia2Hd2dTown *town, int tx,
+                                        int ty) {
+    for (unsigned i = 0; i < town->flood_count; i++) {
+        const uint16_t *b = town->floods + (size_t)i * LUFIA2_HD2D_TOWN_FLOOD;
+        if (tx >= b[0] && ty >= b[1] && tx < b[2] && ty < b[3])
+            return true;
+    }
+    return false;
+}
 
 #endif

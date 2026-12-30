@@ -87,6 +87,8 @@ typedef struct Scene {
     unsigned cut_count;
     uint16_t *uprights;          /* four numbers a thing; NULL without them */
     unsigned upright_count;
+    uint16_t *floods;            /* ten numbers a box; NULL without them */
+    unsigned flood_count;
     struct Lufia2Hd2dTownSeen seen;
 } Scene;
 
@@ -141,6 +143,7 @@ static void Forget(Scene *scene) {
     free(scene->fires);
     free(scene->cuts);
     free(scene->uprights);
+    free(scene->floods);
     free(scene->seen.pixel);
     free(scene->seen.index);
     scene->texels = scene->ready_texels = NULL;
@@ -155,6 +158,8 @@ static void Forget(Scene *scene) {
     scene->cuts = NULL;
     scene->uprights = NULL;
     scene->upright_count = 0;
+    scene->floods = NULL;
+    scene->flood_count = 0;
     scene->stand_count = scene->cast_count = scene->door_count = 0;
     scene->fire_count = scene->cut_count = 0;
     memset(scene->band, 0, sizeof scene->band);
@@ -386,6 +391,30 @@ static bool Load(Scene *scene) {
                 scene->uprights = NULL;
                 break;
             }
+            /* Channels whose water rises and falls (FLD1). */
+            if (!memcmp(tag, "FLD1", 4) && n <= LUFIA2_HD2D_TOWN_FLOODS &&
+                !scene->floods) {
+                const size_t size = LUFIA2_HD2D_TOWN_FLOOD * sizeof(uint16_t);
+                scene->floods = (uint16_t *)malloc((size_t)n * size + 1u);
+                bool fits = scene->floods &&
+                            Take(scene->floods, size, n, f) == n;
+                for (uint32_t i = 0; fits && i < n; i++) {
+                    const uint16_t *b =
+                        scene->floods + (size_t)i * LUFIA2_HD2D_TOWN_FLOOD;
+                    for (int k = 0; k < 8; k += 4)
+                        fits = fits && b[k] < b[k + 2] &&
+                               b[k + 1] < b[k + 3] &&
+                               b[k + 2] <= town->tiles_wide &&
+                               b[k + 3] <= town->tiles_high;
+                }
+                if (fits) {
+                    scene->flood_count = n;
+                    continue;
+                }
+                free(scene->floods);
+                scene->floods = NULL;
+                break;
+            }
             break;
         }
     }
@@ -455,6 +484,8 @@ static bool Load(Scene *scene) {
     town->cut_count = scene->cut_count;
     town->uprights = scene->uprights;
     town->upright_count = scene->upright_count;
+    town->floods = scene->floods;
+    town->flood_count = scene->flood_count;
     /* The pictures premultiplied, so that a filtered edge stays clean, as
      * the renderer uploads them. */
     {
