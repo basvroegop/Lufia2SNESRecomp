@@ -2366,6 +2366,12 @@ static void FindPushedSlab(const Lufia2Hd2dFrame *frame,
             actor->x1 - actor->x0 > SLAB || actor->y1 - actor->y0 < SLAB - 1 ||
             actor->y1 - actor->y0 > SLAB)
             continue;
+        /* Held over a head it does not lie, whatever it looks like: 0C's
+         * raft does lie in the floor, or on the water, until it is taken
+         * (user, 2026-12-30: "achter zn hoofd ipv ervoor/op"). One pushed
+         * north ends 14 above the feet of who pushes it. */
+        if (s_actor_feet[i] > actor->y1 + SLAB - 2)
+            continue;
         if (s_slab_map == field->map_id)
             actor->lies = LooksLike(frame, actor, s_slab[0][0], SLAB * 3u);
         if (actor->lies || !s_by.known || s_by.map_id != field->map_id)
@@ -2412,8 +2418,13 @@ static void StandUprights(const Lufia2Hd2dFrame *frame,
                            (size_t)s_upright[i].tx * 8u) * 4u;
             uint8_t *to = ActorAt(strip_x, strip_y + y);
             for (int x = 0; x < wide; x++, from += 4, to += 4) {
-                for (int c = 0; c < 3; c++)
-                    to[c] = (uint8_t)(from[c] * frame->brightness / 15u);
+                /* It is of the map: a flash over that takes it along. */
+                for (int c = 0; c < 3; c++) {
+                    const float at = (float)from[c] * scene->ground.flash[0] +
+                                     255.0f * scene->ground.flash[1 + c];
+                    to[c] = (uint8_t)((unsigned)fminf(at, 255.0f) *
+                                      frame->brightness / 15u);
+                }
                 to[3] = from[3];
                 if (!from[3])
                     continue;
@@ -2553,6 +2564,10 @@ static void BuildField(const Lufia2Hd2dFrame *frame, Lufia2Hd2dScene *scene) {
                              field->water[at] & TILE_NUMBER),
                         field->water[at], palette, NULL);
         }
+    for (int c = 0; c < 4; c++)
+        scene->ground.flash[c] = field->flash[c];
+    if (!(field->flash[0] > 0.0f))   /* a recorded frame has none */
+        scene->ground.flash[0] = 1.0f;
     scene->ground.water = field->water ? s_water : NULL;
     scene->ground.water_low = field->water_low;
 

@@ -140,6 +140,11 @@ typedef struct Lufia2Hd2dField {
     /* Word addresses of the layers' characters in the frame's VRAM. */
     uint16_t lower_chars, upper_chars;
     uint16_t cgram[LUFIA2_HD2D_PLANE_COLOURS];
+    /* A flash the game lays over the map but not over the figures: what is
+     * left of the map's colours, and what comes on top (red, green, blue),
+     * 1 full white; {1, 0, 0, 0} for none. `cgram` is without it where the
+     * map is shown in 3D. */
+    float flash[4];
     uint8_t map_id;
     /* The map is made of rooms, of which the game shows one at a time: a
      * house's inside, a cave. Beyond a room's walls there is nothing. */
@@ -413,6 +418,7 @@ typedef struct Lufia2Hd2dGround {
     int map_x, map_y;
     uint8_t map_id;
     uint8_t backdrop[3];         /* what shows where there is no map */
+    float flash[4];              /* the field's: never 0 in the first */
     unsigned tallest;            /* greatest height in the relief, in rows */
     /* A room or a cave: beyond its walls there is nothing. */
     bool enclosed;

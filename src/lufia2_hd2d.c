@@ -475,13 +475,13 @@ static struct {
     uint16_t chars[FIELD_TILES * FIELD_CHAR_WORDS];
 } s_watch;
 
-static void WatchAnimation(const Ppu *ppu, uint8_t map_id) {
+static void WatchAnimation(const Ppu *ppu, const uint16_t *cgram, uint8_t map_id) {
     const uint16_t *chars = ppu->vram + FIELD_CHARS;
     const uint32_t generation = Lufia2MapLoadGeneration();
     if (s_watch.primed && s_watch.generation == generation &&
         s_watch.map_id == map_id) {
         for (unsigned row = 0; row < 8u; row++)
-            if (memcmp(s_watch.cgram + row * 16u, ppu->cgram + row * 16u,
+            if (memcmp(s_watch.cgram + row * 16u, cgram + row * 16u,
                        16u * sizeof(uint16_t)))
                 s_cycled_rows[map_id] |= (uint8_t)(1u << row);
         for (unsigned tile = 0; tile < FIELD_TILES; tile++)
@@ -493,7 +493,7 @@ static void WatchAnimation(const Ppu *ppu, uint8_t map_id) {
     s_watch.primed = true;
     s_watch.generation = generation;
     s_watch.map_id = map_id;
-    memcpy(s_watch.cgram, ppu->cgram, sizeof s_watch.cgram);
+    memcpy(s_watch.cgram, cgram, sizeof s_watch.cgram);
     memcpy(s_watch.chars, chars, sizeof s_watch.chars);
 }
 
@@ -1072,6 +1072,96 @@ static bool RoomsChanging(const Ppu *ppu, const Lufia2FieldMap *map,
 /* The map around the picture, or false when this frame is not a plain
  * window on it: a layer that scrolls on its own, a raster effect, or a map
  * that does not explain the screen keeps the game's own presentation. */
+/* The two ways the game flashes the map while the figures stay as they are
+ * (user, 2026-12-30: "Flitsen toevoegen zoals in het origineel"): a fixed
+ * colour mixed into both layers, dying out (the ruby that turns into a
+ * spider, map 2A); and all of the map's palette raised alike (healing, map
+ * 19). `calm` gets the palette without it. A mix that stands still is no
+ * flash, nor is a palette that comes up step by step, as after a fade. */
+static void ReadFlash(const Ppu *ppu, unsigned map_id, uint32_t serial,
+                      float flash[4], uint16_t calm[128]) {
+    enum { FLASH_FADES = 10, FLASH_ENTERS = 12, FLASH_LASTS = 240,
+           FROM = 16, FLASH_COLOURS = 48 };
+    static uint16_t base[128];
+    static unsigned map = ~0u, fixed;
+    static uint32_t mixed, raised;
+    static bool raising;
+    flash[0] = 1.0f;
+    flash[1] = flash[2] = flash[3] = 0.0f;
+    if (map != map_id) {
+        map = map_id;
+        fixed = ppu->fixedColor;
+        mixed = serial - FLASH_FADES - 1u;
+        raising = false;
+        memcpy(base, ppu->cgram, sizeof base);
+    }
+
+    /* The palette: how much most colours went up by. Some rows may stay as
+     * they are, but of the many that change nearly all go up alike. */
+    int up[3] = {0, 0, 0};
+    unsigned like = 0, all = 0;
+    for (int c = 0; c < 3; c++) {
+        unsigned count[32] = {0};
+        for (unsigned i = FROM; i < 128u; i++) {
+            const int was = base[i] >> (c * 5) & 31;
+            const int is = ppu->cgram[i] >> (c * 5) & 31;
+            if (is >= was && is < 31)
+                count[is - was]++;
+        }
+        for (int k = 1; k < 32; k++)
+            if (count[k] > count[up[c]])
+                up[c] = k;
+    }
+    for (unsigned i = FROM; i < 128u; i++) {
+        bool same = true;
+        for (int c = 0; same && c < 3; c++) {
+            const int to = (base[i] >> (c * 5) & 31) + up[c];
+            same = (ppu->cgram[i] >> (c * 5) & 31) == (to > 31 ? 31 : to);
+        }
+        const bool changed = ((ppu->cgram[i] ^ base[i]) & 0x7fffu) != 0;
+        like += same && changed;
+        all += changed;
+    }
+    const bool alike = all >= FLASH_COLOURS && like * 4u >= all * 3u;
+    if (!raising && alike && up[0] + up[1] + up[2] >= FLASH_ENTERS) {
+        raising = true;
+        raised = serial;
+    }
+    if (raising && (!alike || serial - raised > FLASH_LASTS))
+        raising = false;
+    if (raising) {
+        for (int c = 0; c < 3; c++)
+            flash[1 + c] = (float)up[c] / 31.0f;
+    } else {
+        memcpy(base, ppu->cgram, sizeof base);
+    }
+    memcpy(calm, base, sizeof base);
+
+    /* The mix, alike all over the picture. */
+    const Ppu *line = (const Ppu *)(const void *)Lufia2LineRegisters(
+        LUFIA2_HD2D_HEIGHT / 2u);
+    if (!line)
+        line = ppu;
+    if (line->fixedColor != fixed) {
+        fixed = line->fixedColor;
+        mixed = serial;
+    }
+    if (serial - mixed > FLASH_FADES || !fixed ||
+        (line->cgadsub & 0x83u) != 0x03u || (line->cgwsel & 0x32u))
+        return;
+    for (unsigned y = 32; y < LUFIA2_HD2D_HEIGHT; y += 32) {
+        const Ppu *other = (const Ppu *)(const void *)Lufia2LineRegisters(y);
+        if (other && (other->fixedColor != line->fixedColor ||
+                      other->cgadsub != line->cgadsub))
+            return;
+    }
+    const float share = line->cgadsub & 0x40u ? 0.5f : 1.0f;
+    flash[0] *= share;
+    for (int c = 0; c < 3; c++)
+        flash[1 + c] = (flash[1 + c] +
+                        (float)(fixed >> (c * 5) & 31u) / 31.0f) * share;
+}
+
 static bool CaptureField(const Ppu *ppu, const uint8_t *wram,
                          Lufia2Hd2dFrame *frame, uint32_t serial) {
     Lufia2Hd2dField *field = &frame->field;
@@ -1105,7 +1195,9 @@ static bool CaptureField(const Ppu *ppu, const uint8_t *wram,
     if (!Lufia2MapLoadInProgress() && wram[WRAM_MAP_ID])
         shown_map = wram[WRAM_MAP_ID];
     const uint8_t map_id = shown_map;
-    WatchAnimation(ppu, map_id);
+    uint16_t calm[128];
+    ReadFlash(ppu, map_id, serial, field->flash, calm);
+    WatchAnimation(ppu, calm, map_id);
     FindOpenCells(&map,
                   (wram[WRAM_PLAYER_X] | (wram[WRAM_PLAYER_X + 1] << 8)) / 16,
                   (wram[WRAM_PLAYER_Y] | (wram[WRAM_PLAYER_Y + 1] << 8)) / 16);
@@ -1181,6 +1273,8 @@ static bool CaptureField(const Ppu *ppu, const uint8_t *wram,
     }
 
     memcpy(field->cgram, ppu->cgram, sizeof field->cgram);
+    if (Lufia2Hd2dTownFor(map_id))
+        memcpy(field->cgram, calm, sizeof calm);
     field->lower = s_field_lower;
     field->upper = s_field_upper;
     field->facts = s_field_facts;

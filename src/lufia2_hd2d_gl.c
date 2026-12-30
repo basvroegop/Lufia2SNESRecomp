@@ -1714,6 +1714,7 @@ static const char kBlitFragment[] =
     "  vec3 f = lam * occ * mix(u_shade, u_sun_colour, lit);\n" \
     "  return f * f;\n" \
     "}\n" \
+    "uniform vec4 u_flash;\n"   /* what is left of it; what is added */ \
     "vec4 town_finish(vec3 colour, vec3 p) {\n" \
     "  vec2 at = gl_FragCoord.xy / u_target;\n" \
     "  float blur = 0.0;\n" \
@@ -1728,6 +1729,10 @@ static const char kBlitFragment[] =
     "    blur = u_focus.w * (off > 0.0\n" \
     "        ? smoothstep(u_focus.y, u_focus.y + u_focus.z, off)\n" \
     "        : 0.8 * smoothstep(u_focus.y, u_focus.y + u_focus.z, -off));\n" \
+    "  }\n" \
+    "  if (u_flash.x < 1.0 || u_flash.y + u_flash.z + u_flash.w > 0.0) {\n" \
+    "    colour = min(sqrt(max(colour, 0.0)) * u_flash.x + u_flash.yzw, 1.0);\n" \
+    "    colour *= colour;\n" \
     "  }\n" \
     "  return vec4(colour * u_lit, blur);\n" \
     "}\n"
@@ -5195,6 +5200,46 @@ static uint8_t TownWhole(const Lufia2Hd2dTown *town, size_t tx, size_t ty) {
     return whole;
 }
 
+/* The maps draw shade on the floor in tiles of its own; the scene was built
+ * without them, its own light throwing the shade. What the game lays down
+ * later is not (0C, user, 2026-12-30: the lever that lets the water sink puts
+ * two shade tiles on the bank, dark twice over): there the ground takes the
+ * lit picture the scene has for the same tile elsewhere. NULL when it has
+ * none; else the eight rows are `tex_w` texels apart. */
+static const uint8_t *TownLitTwin(const Lufia2Hd2dTown *town, uint16_t word,
+                                  const uint8_t *low) {
+    static uint32_t content;
+    static uint32_t where[0x10000];   /* a tile and one, 0 for none; the
+                                       * priority bit left out: same picture */
+    if (content != town->content) {
+        content = town->content;
+        memset(where, 0, sizeof where);
+        const size_t tiles = (size_t)town->tiles_wide * town->tiles_high;
+        for (size_t t = 0; t < tiles; t++)
+            if (!(town->tile_drawn[t] & 0x0fu) &&
+                !(town->tile_upper[t] & 0x03ffu) &&
+                !where[town->tile_lower[t] & 0xdfffu])
+                where[town->tile_lower[t] & 0xdfffu] = (uint32_t)t + 1u;
+    }
+    if (!where[word & 0xdfffu])
+        return NULL;
+    const size_t t = where[word & 0xdfffu] - 1u;
+    const uint8_t *lit = town->texels +
+        ((t / town->tiles_wide) * 8u * town->tex_w +
+         (t % town->tiles_wide) * 8u) * 4u;
+    unsigned dark = 0, light = 0;
+    for (unsigned y = 0; y < 8u; y++)
+        for (unsigned x = 0; x < 8u; x++) {
+            const uint8_t *a = low + (y * 8u + x) * 4u;
+            const uint8_t *b = lit + ((size_t)y * town->tex_w + x) * 4u;
+            if (!a[3] || !b[3])
+                return NULL;
+            dark += a[0] + a[1] + a[2];
+            light += b[0] + b[1] + b[2];
+        }
+    return light > dark ? lit : NULL;
+}
+
 static void PutTownTiles(const Lufia2Hd2dTown *town, int tx, int ty,
                          unsigned count,
                          const Lufia2Hd2dTilePatch *const *patches) {
@@ -5264,6 +5309,15 @@ static void PutTownTiles(const Lufia2Hd2dTown *town, int tx, int ty,
                         up_gone = false;
                 }
             }
+            /* Drawn shade on the open floor, on either layer: the floor in
+             * front goes to the upper one while water stands high. */
+            const uint8_t *twin = NULL, *twin_up = NULL;
+            if (patch && !(drawn[i] & 0x0eu) &&
+                (k ? k == 4u && (whole[i] & 1u)
+                   : ((drawn[i] | whole[i]) & 1u) != 0)) {
+                twin = TownLitTwin(town, patch->lower_word, patch->lower);
+                twin_up = TownLitTwin(town, patch->upper_word, patch->upper);
+            }
             static const uint8_t black[4] = {0, 0, 0, 255};
             for (unsigned y = 0; y < 8u; y++)
                 for (unsigned x = 0; x < 8u; x++) {
@@ -5276,6 +5330,10 @@ static void PutTownTiles(const Lufia2Hd2dTown *town, int tx, int ty,
                     if (patch) {
                         const uint8_t *low = patch->lower + (y * 8u + x) * 4u;
                         const uint8_t *up = patch->upper + (y * 8u + x) * 4u;
+                        if (twin)
+                            low = twin + ((size_t)y * town->tex_w + x) * 4u;
+                        if (twin_up)
+                            up = twin_up + ((size_t)y * town->tex_w + x) * 4u;
                         switch ((whole[i] >> k) & 1u ? 4u : k) {
                         case 1:
                             /* The floor of a pit whose water comes or goes:
@@ -6567,10 +6625,12 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
     glBindFramebuffer(GL_FRAMEBUFFER, s_gl.scene_back.framebuffer);
     glViewport(0, 0, s_gl.width, s_gl.height);
     float dark[3] = {0.0f, 0.0f, 0.0f};
+    const float *flash = ground->flash;
     if (room) {
         /* What the game draws where no room is shown. */
         for (int k = 0; k < 3; k++) {
-            const float c = (float)ground->backdrop[k] / 255.0f;
+            const float c = fminf((float)ground->backdrop[k] / 255.0f *
+                                      flash[0] + flash[1 + k], 1.0f);
             dark[k] = c * c * lit;
         }
         glClearColor(dark[0], dark[1], dark[2], focus[3]);
@@ -6612,6 +6672,7 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
     Set2f(&s_gl.town, "u_behind", (float)ground->party_y + kTownPartyFeet,
           room && !plain ? 1.0f : 0.0f);
     Set3f(&s_gl.town, "u_backdrop", dark);
+    glUniform4fv(Uniform(&s_gl.town, "u_flash"), 1, flash);
     {
         const float x = (float)ground->party_x + 8.0f;
         const float row = (float)ground->party_y + kTownPartyFeet;
@@ -6681,6 +6742,7 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
     if (actor_vertices || pillar_vertices) {
         glDisable(GL_CULL_FACE);
         glUseProgram(s_gl.town_actor.id);
+        Set4f(&s_gl.town_actor, "u_flash", 1.0f, 0.0f, 0.0f, 0.0f);
         SetTownLight(&s_gl.town_actor, &mvp, eye, haze, focus, lit, plain,
                      false);
         SetRoomLight(&s_gl.town_actor, room, view->time);
