@@ -1882,7 +1882,7 @@ static const char kTownFragment[] =
     "  }\n"
     /* The rock round a cave's rooms (12): it always covers. Black, or by a
      * room not shown, it is the backdrop, as the void under a rim. */
-    "  if (kind == 12 && (max(c.r, max(c.g, c.b)) < 0.06 ||\n"
+    "  if (kind == 12 && (max(c.r, max(c.g, c.b)) < 0.07 ||\n"
     "                     hidden_at(floor(at)))) {\n"
     "    o_colour = vec4(u_backdrop, town_finish(vec3(0.0), v_wp).a);\n"
     "    return;\n"

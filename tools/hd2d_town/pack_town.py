@@ -109,6 +109,20 @@ def layout_crc(m):
     return zlib.crc32(d)
 
 
+def find_paste(rom, new, xs, ys, TW, TH):
+    # Whole cells.
+    x0, x1, y0, y1 = xs.min() & ~1, xs.max() | 1, ys.min() & ~1, ys.max() | 1
+    want = new[:, y0:y1 + 1, x0:x1 + 1]
+    h, w = y1 - y0 + 1, x1 - x0 + 1
+    for sy in range(0, TH - h + 1, 2):
+        for sx in range(0, TW - w + 1, 2):
+            if sx <= x1 and x0 < sx + w and sy <= y1 and y0 < sy + h:
+                continue            # over itself
+            if (rom[:, sy:sy + h, sx:sx + w] == want).all():
+                return tuple(int(v) for v in (x0, x1, y0, y1, sx, sy))
+    return None
+
+
 def find_pastes(m, words):
     """A scene can be built from the map as the game changes it later on, with
     cells from the map's own stock (build_town.py's extras `paste`): the tiles
@@ -119,16 +133,26 @@ def find_pastes(m, words):
     ys, xs = np.nonzero((rom != new).any(0))
     if not len(ys):
         return []
-    # Whole cells.
-    x0, x1, y0, y1 = xs.min() & ~1, xs.max() | 1, ys.min() & ~1, ys.max() | 1
-    want = new[:, y0:y1 + 1, x0:x1 + 1]
-    h, w = y1 - y0 + 1, x1 - x0 + 1
-    for sy in range(0, TH - h + 1, 2):
-        for sx in range(0, TW - w + 1, 2):
-            if sx <= x1 and x0 < sx + w and sy <= y1 and y0 < sy + h:
-                continue            # over itself
-            if (rom[:, sy:sy + h, sx:sx + w] == want).all():
-                return [tuple(int(v) for v in (x0, x1, y0, y1, sx, sy))]
+    whole = find_paste(rom, new, xs, ys, TW, TH)
+    if whole:
+        return [whole]
+    # More than one: what lies further than eight cells apart is another's.
+    out, left = [], set(zip(xs.tolist(), ys.tolist()))
+    while left:
+        part, todo = [], [left.pop()]
+        while todo:
+            x, y = todo.pop()
+            part.append((x, y))
+            near = {q for q in left if abs(q[0] - x) <= 16 and abs(q[1] - y) <= 16}
+            left -= near
+            todo += near
+        px, py = (np.array(q) for q in zip(*part))
+        found = find_paste(rom, new, px, py, TW, TH)
+        if not found:
+            break
+        out.append(found)
+    else:
+        return sorted(out)
     raise SystemExit('the scene was built from another map than the ROM holds')
 
 
