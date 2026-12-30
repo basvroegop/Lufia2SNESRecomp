@@ -456,6 +456,7 @@ static uint8_t s_open[FIELD_MAX_CELLS];
 static uint16_t s_queue[FIELD_MAX_CELLS];
 static uint8_t s_ground_blocks[FIELD_BLOCKS / 8];
 static uint16_t s_block_cells[FIELD_BLOCKS];
+enum { ROOM_MARKS = 16 };      /* the smallest room's outline has more */
 static bool s_map_rooms;
 /* Characters the upper layer draws on the map's walls. */
 static uint8_t s_wall_tiles[FIELD_TILES / 8];
@@ -511,10 +512,14 @@ static void FindOpenCells(const Lufia2FieldMap *map, int player_x,
         s_open[player_y * wide + player_x] = 1;
         s_queue[tail++] = (uint16_t)(player_y * wide + player_x);
     }
+    /* Where the party is in none of the rooms the game hides nothing, but
+     * their outlines are still on the map. (Map CD has one stray mark.) */
     s_map_rooms = false;
+    unsigned marks = 0;
     for (int y = 0; y < high && !s_map_rooms; y++)
         for (int x = 0; x < wide && !s_map_rooms; x++)
-            s_map_rooms = Lufia2FieldMapHidden(x, y);
+            s_map_rooms = Lufia2FieldMapHidden(x, y) ||
+                (Lufia2FieldMapMarked(x, y) && ++marks >= ROOM_MARKS);
     for (int y = 0; s_map_rooms && y < high; y++)
         for (int x = 0; x < wide; x++)
             if (!s_open[y * wide + x] && Lufia2FieldMapOccupied(x, y) &&

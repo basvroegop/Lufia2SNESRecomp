@@ -363,6 +363,7 @@ static void AddActor(Lufia2Hd2dScene *scene, Lufia2Hd2dActorKind kind,
     actor->owner = 0;
     actor->loose = false;
     actor->jumps = false;
+    actor->place = 0;
 }
 
 static unsigned Root(uint8_t *parent, unsigned i) {
@@ -528,6 +529,7 @@ static void BuildActors(const Lufia2Hd2dFrame *frame,
             s_actor_loose[added] = loose;
             scene->actor[added].owner = s_actor_owner[added];
             scene->actor[added].loose = loose;
+            scene->actor[added].place = (int16_t)feet;
             scene->actor[added].jumps =
                 owner > 0 && owner <= LUFIA2_HD2D_JUMP_SLOTS &&
                 frame->actor_jumps[owner - 1];
@@ -717,10 +719,13 @@ static int DrawApart(const Lufia2Hd2dFrame *frame, Lufia2Hd2dScene *scene) {
         if (thing->foot <= thing->y1 + CARRIED_ABOVE_FEET) {
             for (unsigned j = i + 1; j < scene->actor_count; j++) {
                 const Lufia2Hd2dActor *body = &scene->actor[j];
+                /* Or over his head: what came out of a chest is a thing of
+                 * its own, with its place up there, behind the wall. */
                 if (body->loose || body->kind != LUFIA2_HD2D_ACTOR_HERO ||
                     thing->x0 < body->x0 - CARRY_LAG ||
                     thing->x1 > body->x1 + CARRY_LAG ||
-                    thing->y0 < body->y0 || thing->foot > body->foot)
+                    thing->y1 < body->y0 - CARRY_LAG ||
+                    thing->foot > body->foot)
                     continue;
                 thing->foot = (int16_t)(body->foot + 1);
                 break;

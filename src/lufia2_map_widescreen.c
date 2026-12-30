@@ -1772,6 +1772,13 @@ bool Lufia2FieldMapHidden(int32_t cell_x, int32_t cell_y) {
         LUFIA2_CELL_HIDDEN;
 }
 
+bool Lufia2FieldMapMarked(int32_t cell_x, int32_t cell_y) {
+    if (!s_field_map.data)
+        return false;
+    const uint32_t cell = FieldCellAround(cell_x, cell_y);
+    return (MapEntry(&s_field_map, 1, cell)[1] & LUFIA2_CELL_HIDDEN) != 0;
+}
+
 bool Lufia2FieldMapOccupied(int32_t cell_x, int32_t cell_y) {
     uint32_t cell;
     return FieldCell(cell_x, cell_y, &cell) &&

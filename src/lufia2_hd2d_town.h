@@ -51,6 +51,10 @@ enum { LUFIA2_HD2D_TOWN_WALK = 16 };
  * front (the builder's "behind"). */
 enum { LUFIA2_HD2D_TOWN_BEHIND = 32 };
 
+/* Added to the kind of the top of a dungeon's front wall, which is as high as
+ * the others there (64 is a low front rim's). */
+enum { LUFIA2_HD2D_TOWN_FRONT = 128 };
+
 enum { LUFIA2_HD2D_TOWN_FLOOD = 10, LUFIA2_HD2D_TOWN_FLOODS = 64 };
 
 typedef struct Lufia2Hd2dTown {

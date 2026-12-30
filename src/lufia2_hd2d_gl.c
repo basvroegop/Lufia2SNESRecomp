@@ -1584,6 +1584,7 @@ static const char kBlitFragment[] =
     "uniform vec4 u_door[4];\n"   /* x0, x1, z of its outer end, depth */ \
     "uniform vec4 u_door_light;\n" /* colour; the opening's height */ \
     "uniform vec2 u_door_cone;\n"  /* how it widens per pixel in; reach */ \
+    "const float FRONT_SHADE = 28.0;\n" \
     "float flicker(float i) {\n" \
     "  return 0.92 + 0.05 * sin(u_clock * 7.1 + i * 1.7) +\n" \
     "         0.03 * sin(u_clock * 17.3 + i * 4.1);\n" \
@@ -1595,9 +1596,15 @@ static const char kBlitFragment[] =
     "  if (u_room_key.r > 0.0) {\n" \
     "    float nl = sprite ? u_sun.y : dot(n, u_sun);\n" \
     "    float reach = smoothstep(0.0, 0.12, nl);\n" \
-    "    if (reach > 0.0)\n" \
-    "      light += u_room_key *\n" \
-    "          (reach * sunlit(p, sprite ? vec3(0.0, 0.0, 1.0) : n));\n" \
+    "    if (reach > 0.0) {\n" \
+    "      float sun = sunlit(p, sprite ? vec3(0.0, 0.0, 1.0) : n);\n" \
+    /* A figure in the shade along a front wall stays light, the floor \
+     * round it dark (user, 2026-12-30): as light as just past the shade. */ \
+    "      if (sprite && sun < 1.0)\n" \
+    "        sun = max(sun, sunlit(p - vec3(0.0, 0.0, FRONT_SHADE),\n" \
+    "                              vec3(0.0, 0.0, 1.0)));\n" \
+    "      light += u_room_key * (reach * sun);\n" \
+    "    }\n" \
     "  }\n" \
     /* An open door is a light: the daylight falls in through it as a \
      * cone, the doorway full, widening into the room and dying out, so \
@@ -5490,6 +5497,105 @@ static bool TownJump(const Lufia2Hd2dTown *town, const Lufia2Hd2dActor *actor,
     return true;
 }
 
+/* Someone the game draws far above their place is falling into the room (a
+ * hole in the floor above): it is the jump's animation, but over a place that
+ * does not move. Their picture stays where it is on screen, over that place,
+ * not on the wall behind it. Followed to the floor, by where they fall: high
+ * up the game's actor is out of the list the sprites are matched with. */
+static bool TownFalls(const Lufia2Hd2dTown *town, const Lufia2Hd2dActor *actor,
+                      uint32_t serial, float map_x, float south,
+                      float *stand, float *floor, float *floor_z) {
+    enum { FALL = 40, GAP = 3 };        /* higher than any jump; pictures */
+    static struct { float x, row; uint32_t seen; bool on; } fall;
+    const float feet = south + (float)actor->foot;
+    if (actor->loose || actor->kind == LUFIA2_HD2D_ACTOR_FLOATER)
+        return false;
+    const bool same = fall.on && serial - fall.seen <= GAP &&
+                      fabsf(map_x - fall.x) < 4.0f && feet <= fall.row + 2.0f;
+    if (actor->owner && actor->jumps && actor->place - actor->foot > FALL) {
+        fall.x = map_x;
+        fall.row = south + (float)actor->place;
+        fall.on = true;
+    } else if (!same || (actor->owner && !actor->jumps)) {
+        if (same)
+            fall.on = false;            /* down */
+        return false;
+    }
+    fall.seen = serial;
+    *floor = TownStandLift(town, map_x, fall.row);
+    *floor_z = fall.row + *floor;
+    *stand = fmaxf(*floor_z - feet, *floor);
+    return true;
+}
+
+/* How far to bring nearer, along the eye's own rays, who stands right behind
+ * a front wall as high as the room's others (a cave, a tower): the game's
+ * picture shows them down to their feet, but this eye looks lower and the
+ * wall came up to their middle. 0 where none is; on the wall's own rows they
+ * go under it, as in the game. */
+static float TownFrontLift(const Lufia2Hd2dTown *town, float map_x, float feet,
+                           float raised) {
+    enum { F = LUFIA2_HD2D_TOWN_FLOATS, REACH = 24, HALF = 5 };
+    static float *tops;                 /* a tile: the wall's height, or 0 */
+    static const float *made_for;
+    static unsigned made_map, made_vertices;
+    static size_t room;
+    static bool any;
+    const size_t tiles = (size_t)town->tiles_wide * town->tiles_high;
+    if (made_for != town->v || made_map != town->map_id ||
+        made_vertices != town->vertices) {
+        if (room < tiles) {
+            free(tops);
+            tops = malloc(tiles * sizeof *tops);
+            room = tops ? tiles : 0;
+        }
+        any = false;
+        if (tops)
+            memset(tops, 0, room * sizeof *tops);
+        for (unsigned i = 0; tops && i + 3 <= town->vertices; i += 3) {
+            const float *a = town->v + (size_t)i * F, *b = a + F, *c = b + F;
+            if (!((int)(a[9] + 0.5f) & LUFIA2_HD2D_TOWN_FRONT))
+                continue;
+            const int tx = (int)((a[3] + b[3] + c[3]) / 24.0f);
+            const int ty = (int)((a[4] + b[4] + c[4]) / 24.0f);
+            if (tx < 0 || ty < 0 || tx >= (int)town->tiles_wide ||
+                ty >= (int)town->tiles_high)
+                continue;
+            tops[(size_t)ty * town->tiles_wide + (size_t)tx] = a[1];
+            any = true;
+        }
+        made_for = town->v;
+        made_map = town->map_id;
+        made_vertices = town->vertices;
+    }
+    if (!any)
+        return 0.0f;
+    float ahead = 0.0f;
+    for (int side = -1; side <= 1; side += 2) {
+        const int tx = (int)floorf((map_x + (float)(side * HALF)) / 8.0f);
+        if (tx < 0 || tx >= (int)town->tiles_wide)
+            continue;
+        for (int ty = (int)floorf((feet - 10.0f) / 8.0f);
+             (float)ty * 8.0f < feet + (float)REACH; ty++) {
+            if (ty < 0 || ty >= (int)town->tiles_high)
+                continue;
+            const size_t at = (size_t)ty * town->tiles_wide + (size_t)tx;
+            if (!(tops[at] > 0.0f) ||
+                (s_gl.town_shown && town->tile_lower &&
+                 s_gl.town_shown[at] !=
+                     (((uint32_t)town->tile_lower[at] << 16) |
+                      town->tile_upper[at])))
+                continue;               /* no wall, or one that opened */
+            if ((float)ty * 8.0f < feet - 2.0f)
+                return 0.0f;            /* on it: under it */
+            ahead = fmaxf(ahead, (float)(ty + 1) * 8.0f + tops[at] + 1.0f -
+                                     (feet + raised));
+            break;
+        }
+    }
+    return ahead;
+}
+
 enum { TOWN_ROCK = 12 };       /* the black round the rooms, a top */
 
 /* The triangles that can come between a place and the eye: near it, before
@@ -5617,7 +5723,8 @@ static float TownPartyHole(const Lufia2Hd2dTown *town, const Lufia2Hd2dScene *sc
             if (!also || (also & 2))
                 count++;
         }
-        hidden = count >= 2;
+        /* Its feet alone behind a high front wall: that stays shut. */
+        hidden = count > 2;
         memcpy(was, feet, sizeof was);
     }
     bool past;
@@ -6172,10 +6279,14 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
             }
             const float clip[4] = {x0 + dx + 0.5f, y0 + dy + 0.5f,
                                    x1 + dx - 0.5f, y1 + dy - 0.5f};
+            float stand = 0.0f, floor_y = 0.0f, floor_z = 0.0f;
+            const bool aloft =
+                !plain && TownFalls(town, actor, scene->serial, pivot, south,
+                                    &stand, &floor_y, &floor_z);
             /* Past a door, behind the wall over it: nothing of it shows. */
-            bool past;
+            bool past = false;
             const float lintel =
-                plain ? -1.0f
+                plain || aloft ? -1.0f
                       : TownLintel(town, pivot, south + foot, &past);
             if (!plain && past)
                 continue;
@@ -6185,9 +6296,12 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
              * floor (a pit) it stands down there, as much smaller as it is
              * farther away; what flies over it stays up, only its shadow
              * goes down. */
-            float stand = TownStandLift(town, pivot, south + foot);
-            float floor_y = stand, floor_z = south + foot + stand;
-            if (!plain)
+            if (!aloft) {
+                stand = TownStandLift(town, pivot, south + foot);
+                floor_y = stand;
+                floor_z = south + foot + stand;
+            }
+            if (!plain && !aloft)
                 TownJump(town, actor, scene->serial, pivot, south + foot,
                          &stand, &floor_y, &floor_z);
             const bool sinks = TownSinks(town, scene, actor, stand);
@@ -6208,10 +6322,15 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
              * so it comes nearer along this camera's own rays, scaled about
              * the eye: the same picture, only in front. Its shadow stays. */
             float ahead =
-                TownDoorLift(town, pivot, south + foot) - fmaxf(raised, 0.0f);
+                aloft ? 0.0f
+                      : TownDoorLift(town, pivot, south + foot) -
+                            fmaxf(raised, 0.0f);
             if (actor->loose && !(stand > 0.0f))
                 ahead = fmaxf(ahead, TownLooseLift(town, east + x0, east + x1,
                                                    south + foot));
+            if (!plain && !aloft)
+                ahead = fmaxf(ahead, TownFrontLift(town, pivot, south + foot,
+                                                   raised));
             /* Both come out on the door's face: the carried thing before its
              * carrier there too. */
             if (ahead > 0.0f && actor->loose &&

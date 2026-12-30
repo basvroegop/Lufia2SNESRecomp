@@ -44,6 +44,9 @@ uint16_t Lufia2FieldMapTile(int bg, int32_t map_tile_x, int32_t map_tile_y);
 uint16_t Lufia2FieldMapBlock(int bg, int32_t cell_x, int32_t cell_y);
 /* The cell belongs to another room than the one shown. */
 bool Lufia2FieldMapHidden(int32_t cell_x, int32_t cell_y);
+/* Whether it is on the outline of a room or in a hidden one: only a map of
+ * rooms has such cells. */
+bool Lufia2FieldMapMarked(int32_t cell_x, int32_t cell_y);
 /* An actor stands in the cell. */
 bool Lufia2FieldMapOccupied(int32_t cell_x, int32_t cell_y);
 /* Can anyone step between this cell and the one to its right, or below it?
