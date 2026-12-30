@@ -1708,6 +1708,14 @@ static const char kBlitFragment[] =
     "  ivec2 c = clamp(ivec2(floor(texel / 16.0)), ivec2(0),\n" \
     "                  ivec2(u_hide_size.xy) - 1);\n" \
     "  return texelFetch(u_hide, c, 0).r > 0.5;\n" \
+    "}\n" \
+    /* A made-up face borrows its picture, perhaps from another room: it is \
+     * shown with the room it stands in, by the picture pixel on its own \
+     * ray, on either side of it (a side wall stands on a room's edge). */ \
+    "bool hidden_face(vec2 texel, bool made, vec3 p) {\n" \
+    "  if (!made) return hidden_at(texel);\n" \
+    "  vec2 q = vec2(p.x, p.z - p.y);\n" \
+    "  return hidden_at(q - vec2(2.0, 0.0)) && hidden_at(q + vec2(2.0, 0.0));\n" \
     "}\n"
 
 static const char kTownVertex[] =
@@ -1833,8 +1841,10 @@ static const char kTownFragment[] =
     "    o_colour = town_finish(far, v_wp);\n"
     "    return;\n"
     "  }\n"
-    /* The water surface: drifting with the flow, in cells of two pixels. */
+    /* The water surface: drifting with the flow, in cells of two pixels;
+     * not that of another room. */
     "  if (kind == 9) {\n"
+    "    if (hidden_at(vec2(v_wp.x, v_wp.z - v_wp.y))) discard;\n"
     "    vec2 f = v_n.xz;\n"
     "    float fl = length(f);\n"
     "    f = fl > 0.01 ? f / fl : vec2(0.0, 1.0);\n"
@@ -1874,7 +1884,7 @@ static const char kTownFragment[] =
     "    o_colour = vec4(u_backdrop, town_finish(vec3(0.0), v_wp).a);\n"
     "    return;\n"
     "  }\n"
-    "  if (c.a < 0.5 || hidden_at(floor(at))) discard;\n"
+    "  if (c.a < 0.5 || hidden_face(floor(at), kind == 1, v_wp)) discard;\n"
     "  vec3 rgb = c.rgb / c.a;\n"
     /* The drawn water lies under the surface. */
     "  if (kind == 8 && u_plain < 0.5) rgb *= 0.9;\n"
@@ -1921,9 +1931,13 @@ static const char kTownDepthVertex[] =
     "uniform vec3 u_right;\n"
     "out vec2 v_uv;\n"
     "flat out float v_tex;\n"
+    "flat out float v_made;\n"
+    "out vec3 v_wp;\n"
     "void main(void) {\n"
     "  v_uv = a_uv;\n"
     "  v_tex = a_tex;\n"
+    "  v_made = (int(a_kind + 0.5) & 15) == 1 ? 1.0 : 0.0;\n"
+    "  v_wp = a_pos;\n"
     /* The void under a front rim (11) and the rock round a cave's rooms
      * (12) throw no shadow, stand for nothing seen from above. */
     "  if (int(a_kind + 0.5) == 11 || int(a_kind + 0.5) == 12) {\n"
@@ -1945,11 +1959,14 @@ static const char kTownDepthFragment[] =
     "uniform vec2 u_texsize;\n"
     "in vec2 v_uv;\n"
     "flat in float v_tex;\n"
+    "flat in float v_made;\n"
+    "in vec3 v_wp;\n"
     "out vec4 o_colour;\n"
     "void main(void) {\n"
     "  vec2 t = clamp(v_uv, vec2(0.0), u_texsize - vec2(0.001));\n"
     "  if (texelFetch(u_atlas, ivec3(ivec2(floor(t)), int(v_tex + 0.5)),\n"
-    "                 0).a < 0.5 || hidden_at(floor(t))) discard;\n"
+    "                 0).a < 0.5 ||\n"
+    "      hidden_face(floor(t), v_made > 0.5, v_wp)) discard;\n"
     "  o_colour = vec4(0.0);\n"
     "}\n";
 
