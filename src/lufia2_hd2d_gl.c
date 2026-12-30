@@ -5055,6 +5055,33 @@ static const uint8_t *TownCut(const Lufia2Hd2dTown *town, int tx, int ty,
     return NULL;
 }
 
+/* The layers of the ground and of the lower layer (0, 1, 5: a bit each)
+ * that show a tile's whole picture, the upper layer on the lower, and not
+ * their own layer alone: water drawn on the upper layer over the foot of a
+ * rock, which the builder lays in the pit as the lower layer. They hold
+ * what the picture of the whole map (4) holds. */
+static uint8_t TownWhole(const Lufia2Hd2dTown *town, size_t tx, size_t ty) {
+    const uint8_t drawn = town->tile_drawn[ty * town->tiles_wide + tx];
+    const size_t layer = (size_t)town->tex_h * town->tex_w * 4u;
+    uint8_t whole = 0;
+    if (!(drawn & 0x10u))
+        return 0;
+    for (unsigned k = 0; k < town->textures && k < 8u; k++) {
+        if (!((0x23u & ~drawn) >> k & 1u))
+            continue;
+        unsigned y = 0;
+        for (; y < 8u; y++) {
+            const size_t row = ((ty * 8u + y) * town->tex_w + tx * 8u) * 4u;
+            if (memcmp(town->texels + layer * k + row,
+                       town->texels + layer * 4u + row, 8u * 4u))
+                break;
+        }
+        if (y == 8u)
+            whole |= (uint8_t)(1u << k);
+    }
+    return whole;
+}
+
 static void PutTownTiles(const Lufia2Hd2dTown *town, int tx, int ty,
                          unsigned count,
                          const Lufia2Hd2dTilePatch *const *patches) {
@@ -5067,15 +5094,18 @@ static void PutTownTiles(const Lufia2Hd2dTown *town, int tx, int ty,
     if (s_gl.town_touched)
         memset(s_gl.town_touched + (size_t)ty * town->tiles_wide + (size_t)tx,
                1, count);
+    uint8_t whole[TOWN_RUN];
     unsigned first = 8u, last = 0u;
-    for (unsigned i = 0; i < count; i++)
+    for (unsigned i = 0; i < count; i++) {
+        whole[i] = TownWhole(town, (size_t)tx + i, (size_t)ty);
         for (unsigned k = 0; k < town->textures && k < 8u; k++)
-            if ((drawn[i] >> k) & 1u) {
+            if (((drawn[i] | whole[i]) >> k) & 1u) {
                 if (k < first)
                     first = k;
                 if (k > last)
                     last = k;
             }
+    }
     /* The ground always goes along: it takes what the game puts on bare
      * floor (below) even on a tile that does not show the map as drawn,
      * and takes back what it was built with when the tile is again. */
@@ -5086,7 +5116,8 @@ static void PutTownTiles(const Lufia2Hd2dTown *town, int tx, int ty,
     for (unsigned k = first; k <= last; k++)
         for (unsigned i = 0; i < count; i++) {
             const Lufia2Hd2dTilePatch *patch =
-                (drawn[i] >> k) & 1u || k == 0u ? patches[i] : NULL;
+                ((drawn[i] | whole[i]) >> k) & 1u || k == 0u ? patches[i]
+                                                             : NULL;
             /* What the scene cuts out of the tile in this look stays see-
              * through in what stands (not in the ground). */
             const uint8_t *cut =
@@ -5116,7 +5147,7 @@ static void PutTownTiles(const Lufia2Hd2dTown *town, int tx, int ty,
                     if (patch) {
                         const uint8_t *low = patch->lower + (y * 8u + x) * 4u;
                         const uint8_t *up = patch->upper + (y * 8u + x) * 4u;
-                        switch (k) {
+                        switch ((whole[i] >> k) & 1u ? 4u : k) {
                         case 1: px = low; break;
                         case 2: px = up; break;
                         case 3: px = up[3] ? up : low; break;
