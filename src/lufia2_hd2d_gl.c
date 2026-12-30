@@ -5148,6 +5148,15 @@ static void PutTownTiles(const Lufia2Hd2dTown *town, int tx, int ty,
              * through in what stands (not in the ground). */
             const uint8_t *cut =
                 k ? TownCut(town, tx + (int)i, ty, patch) : NULL;
+            /* What stands is cut out of the tile whole in this look (a floor
+             * switch pressed down): the ground shows all of it, flat. */
+            bool sunk = false;
+            if (!k && patch) {
+                static const uint8_t all[8] = {255, 255, 255, 255,
+                                               255, 255, 255, 255};
+                const uint8_t *out = TownCut(town, tx + (int)i, ty, patch);
+                sunk = out && !memcmp(out, all, sizeof all);
+            }
             /* A layer the map now leaves empty all over (a bush cut away, a
              * pot lifted, a pillar pushed on): the solid copies (5-7, what
              * the builder made up of a thing's back and sides) go empty
@@ -5185,8 +5194,9 @@ static void PutTownTiles(const Lufia2Hd2dTown *town, int tx, int ty,
                              * game puts there later (a pillar pushed on),
                              * flat, as the map draws it, also on ground
                              * that was relit or made up. */
-                            px = up[3] && (patch->bare[y] >> x) & 1u &&
-                                         !(drawn[i] & 0x0cu)
+                            px = up[3] && (sunk ||
+                                           ((patch->bare[y] >> x & 1u) &&
+                                            !(drawn[i] & 0x0cu)))
                                      ? up
                                  : (drawn[i] & 1u) && low[3] ? low
                                                              : was;
@@ -5314,12 +5324,33 @@ static float TownLintel(const Lufia2Hd2dTown *town, float map_x,
         const size_t t = (size_t)(y - 1) * town->tiles_wide + (size_t)tx;
         const uint32_t built =
             ((uint32_t)town->tile_lower[t] << 16) | town->tile_upper[t];
-        if (s_gl.town_shown[t] == built || !(town->tile_drawn[t] & 0x0eu))
+        if (s_gl.town_shown[t] == built)
             return (town->tile_upper[t] | town->tile_lower[t]) & 0x2000u
                        ? (float)y * 8.0f : -1.0f;
+        /* The ground behind changed too: a wall that opened from top to
+         * bottom, nothing over it. */
+        if (!(town->tile_drawn[t] & 0x0eu))
+            return -1.0f;
         y--;
     }
     return -1.0f;
+}
+
+/* Whether a place of the map's picture lies in a channel that is full now:
+ * there one stands on what floats on the water (a plank), level with the
+ * floor, and not on the ground under it. */
+static bool TownUnderWater(const Lufia2Hd2dTown *town, float map_x,
+                           float row) {
+    if (!s_gl.town_flooded)
+        return false;
+    for (unsigned i = 0; i < town->flood_count; i++) {
+        const uint16_t *b = town->floods + (size_t)i * LUFIA2_HD2D_TOWN_FLOOD;
+        if ((s_gl.town_flooded >> i & 1u) && map_x >= 8.0f * (float)b[0] &&
+            map_x < 8.0f * (float)b[2] && row >= 8.0f * (float)b[1] &&
+            row < 8.0f * (float)b[3])
+            return true;
+    }
+    return false;
 }
 
 /* How high the floor is under feet that end on map row `map_row` (their
@@ -5331,6 +5362,8 @@ static float TownStandLift(const Lufia2Hd2dTown *town, float map_x,
     float high = 0.0f;
     bool held = false;
     const float row = map_row - 1.0f;
+    if (TownUnderWater(town, map_x, row))
+        return 0.0f;
     for (unsigned i = 0; i < town->stand_count; i++) {
         const int16_t *box = town->stands + (size_t)i * 5u;
         if (map_x >= (float)box[0] && map_x < (float)box[1] &&
@@ -5357,6 +5390,8 @@ static float TownStandLift(const Lufia2Hd2dTown *town, float map_x,
 static float TownFloorAt(const Lufia2Hd2dTown *town, float map_x, float z) {
     float high = 0.0f;
     bool held = false;
+    if (TownUnderWater(town, map_x, z - 1.0f))
+        return 0.0f;
     for (unsigned i = 0; i < town->stand_count; i++) {
         const int16_t *box = town->stands + (size_t)i * 5u;
         const float row = z - (float)box[4] - 1.0f;
@@ -6079,6 +6114,11 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
             if (actor->loose && !(stand > 0.0f))
                 ahead = fmaxf(ahead, TownLooseLift(town, east + x0, east + x1,
                                                    south + foot));
+            /* Both come out on the door's face: the carried thing before its
+             * carrier there too. */
+            if (ahead > 0.0f && actor->loose &&
+                actor->foot > actor->y1 + 3)
+                ahead += 1.0f;
             if (ahead > 0.0f) {
                 const float feet = south + foot + raised;
                 const float k = (eye[2] - feet - ahead) / (eye[2] - feet);

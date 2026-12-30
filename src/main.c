@@ -3827,6 +3827,12 @@ int main(int argc, char **argv) {
             const uint32_t input = Lufia2DevScriptInput(
                 frame_counter, raw_input & ~s_input_release_mask);
 
+            const char *dev_state =
+                Lufia2DevScriptRequest(frame_counter, "load");
+            if (dev_state)
+                fprintf(stderr, "[dev-script] frame %u: load %s: %s\n",
+                        frame_counter, dev_state,
+                        RtlLoadSnapshot(dev_state) ? "ok" : "could not");
             Lufia2DevScriptPoke(frame_counter, g_ram, sizeof g_ram);
             L2CaptureFrameBegin(input);
             MovieBeforeFrame(input);

@@ -109,6 +109,37 @@ def layout_crc(m):
     return zlib.crc32(d)
 
 
+def find_pastes(m, words):
+    """A scene can be built from the map as the game changes it later on, with
+    cells from the map's own stock (build_town.py's extras `paste`): the tiles
+    that differ from the ROM's, and where on the map the same ones stand."""
+    TW, TH = m.width * 2, m.height * 2
+    rom = np.stack(Rebuild(m).words).reshape(2, TH, TW)
+    new = words.reshape(2, TH, TW)
+    ys, xs = np.nonzero((rom != new).any(0))
+    if not len(ys):
+        return []
+    # Whole cells.
+    x0, x1, y0, y1 = xs.min() & ~1, xs.max() | 1, ys.min() & ~1, ys.max() | 1
+    want = new[:, y0:y1 + 1, x0:x1 + 1]
+    h, w = y1 - y0 + 1, x1 - x0 + 1
+    for sy in range(0, TH - h + 1, 2):
+        for sx in range(0, TW - w + 1, 2):
+            if sx <= x1 and x0 < sx + w and sy <= y1 and y0 < sy + h:
+                continue            # over itself
+            if (rom[:, sy:sy + h, sx:sx + w] == want).all():
+                return [tuple(int(v) for v in (x0, x1, y0, y1, sx, sy))]
+    raise SystemExit('the scene was built from another map than the ROM holds')
+
+
+def paste(m, p):
+    x0, x1, y0, y1, sx, sy = (v // 2 for v in p)
+    for cells in m.cells:
+        for y in range(y1 - y0 + 1):
+            for x in range(x1 - x0 + 1):
+                cells[(y0 + y) * m.width + x0 + x] = cells[(sy + y) * m.width + sx + x]
+
+
 def bits(mask):
     return np.packbits(mask.astype('u1'), bitorder='little').tobytes()
 
@@ -244,6 +275,14 @@ def pack(rom_path, scene, model):
         raise SystemExit('%s: not a scene' % scene)
     version, map_id, TW, TH, count = struct.unpack('<5I', f.read(20))
     m = l2maps.load_map(l2maps.Rom(rom_path), map_id)
+    crc = layout_crc(m)
+    at = f.tell()
+    f.seek(count * (8 + TW * TH * 256), 1)
+    f.seek(struct.unpack('<I', f.read(4))[0] * 40 + 12, 1)
+    pastes = find_pastes(m, np.frombuffer(f.read(TW * TH * 4), '<u2')) if (TW, TH) == (m.width * 2, m.height * 2) else []
+    f.seek(at)
+    for p in pastes:
+        paste(m, p)
     r = Rebuild(m)
     if version != 1 or count != LAYERS or (TW, TH) != (r.TW, r.TH):
         raise SystemExit('%s: not a scene of this map' % scene)
@@ -256,7 +295,12 @@ def pack(rom_path, scene, model):
         # A see-through pixel has no colour.
         assert not (layers[-1][(layers[-1] >> 24) == 0]).any()
     report = []
-    body = struct.pack('<5I', 1, map_id, TW, TH, layout_crc(m)) + recipes(r, layers, report)
+    # Version 2 only where it is needed: older games read version 1.
+    body = struct.pack('<5I', 2 if pastes else 1, map_id, TW, TH, crc)
+    if pastes:
+        body += struct.pack('<I', len(pastes)) + b''.join(struct.pack('<6H', *p) for p in pastes)
+        report += ['pasted: tiles %d-%d x %d-%d from %d,%d' % p for p in pastes]
+    body += recipes(r, layers, report)
     n, = struct.unpack('<I', f.read(4))
     body += mesh(np.frombuffer(f.read(n * 40), '<u4').reshape(n, 10))
     body += tail(f, r)

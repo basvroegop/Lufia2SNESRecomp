@@ -360,15 +360,18 @@ typedef struct Lufia2Hd2dTilePatch {
     uint8_t bare[8];
 } Lufia2Hd2dTilePatch;
 
-/* A door or a chest is a few tiles; the first frames of a map, while the
- * PPU still holds the one before, hundreds. More than this many changed
- * tiles in the window is taken for the latter, and nothing is drawn anew.
+/* A door or a chest is a few tiles, a wall that opens a hundred; so are the
+ * first frames of a map, while the PPU still holds the one before. More
+ * than LUFIA2_HD2D_FEW_PATCHES changed tiles in the window are drawn anew
+ * once they last more than a picture, more than LUFIA2_HD2D_TILE_PATCHES
+ * never.
  * Of the tiles that show as built but are animated, a few braziers are a
  * dozen, a canal a few hundred; more than LUFIA2_HD2D_MOVED_PATCHES at once
  * is a palette fading or the characters of another map, and none of them
  * is drawn anew. */
 enum {
-    LUFIA2_HD2D_TILE_PATCHES = 64,
+    LUFIA2_HD2D_FEW_PATCHES = 64,
+    LUFIA2_HD2D_TILE_PATCHES = 1024,
     LUFIA2_HD2D_MOVED_PATCHES = 512,
     /* Besides these: the tiles of a channel the party fills with water. */
     LUFIA2_HD2D_FLOOD_PATCHES = 1024

@@ -4,6 +4,9 @@
  * contents deflated. Numbers are little-endian.
  *
  *   u32 version (1), map number, tiles wide, tiles high, CRC-32 of the layout
+ *   version 2 only: u32 count, and as many pastes of six u16 (first tile
+ *     column, last, first row, last, the column and row they are copied
+ *     from): the map as the game changes it with its own stock of tiles
  *   for each of the scene's eight pictures: a byte a tile (RECIPE_*), then
  *     for the copies the tile copied (u16), for the cut-outs their pixels
  *     (64 bits), for the rest a count and as many parts: from what (FROM_*),
@@ -227,6 +230,26 @@ static bool ReadMap(Map *map, unsigned map_id) {
     if (!ok)
         FreeMap(map);
     return ok;
+}
+
+/* Copies tiles over others in both layers, as the game does (a lake that ran
+ * dry). The layout's CRC is that of the map before it. */
+static bool PasteTiles(Map *map, const uint8_t *paste) {
+    const unsigned x0 = Get16(paste), x1 = Get16(paste + 2);
+    const unsigned y0 = Get16(paste + 4), y1 = Get16(paste + 6);
+    const unsigned sx = Get16(paste + 8), sy = Get16(paste + 10);
+    if (x0 > x1 || y0 > y1 || x1 >= map->wide || y1 >= map->high ||
+        sx + (x1 - x0) >= map->wide || sy + (y1 - y0) >= map->high)
+        return false;
+    for (unsigned layer = 0; layer < 2; layer++) {
+        uint16_t *words =
+            map->words + (size_t)layer * map->wide * map->high;
+        for (unsigned y = 0; y <= y1 - y0; y++)
+            memmove(words + (size_t)(y0 + y) * map->wide + x0,
+                    words + (size_t)(sy + y) * map->wide + sx,
+                    (x1 - x0 + 1u) * sizeof *words);
+    }
+    return true;
 }
 
 /* ---- its pictures ---------------------------------------------------- */
@@ -573,17 +596,29 @@ uint8_t *Lufia2Hd2dModelScene(const uint8_t *model, size_t size,
                                          (const char *)model + 12,
                                          (int)(size - 12u)) == (int)length &&
         Crc32(0, contents, length) == Get32(model + 8) &&
-        Get32(contents) == 1u) {
+        (Get32(contents) == 1u || Get32(contents) == 2u)) {
         const unsigned map_id = Get32(contents + 4);
         Map map;
-        if (ReadMap(&map, map_id)) {
+        Input in = {contents + 20, contents + length};
+        const uint8_t *pastes = NULL;
+        uint32_t paste_count = 0;
+        bool ok = true;
+        if (Get32(contents) == 2u) {
+            const uint8_t *head = Take(&in, 4);
+            paste_count = head ? Get32(head) : 0;
+            pastes = head && paste_count <= 256u
+                ? Take(&in, (size_t)paste_count * 12u) : NULL;
+            ok = pastes != NULL;
+        }
+        if (ok && ReadMap(&map, map_id)) {
             if (map.wide == Get32(contents + 8) &&
                 map.high == Get32(contents + 12) &&
-                map.layout == Get32(contents + 16))
-                scene = MakeScene(&map, map_id,
-                                  (Input){contents + 20, contents + length},
-                                  scene_size);
-            else
+                map.layout == Get32(contents + 16)) {
+                for (uint32_t i = 0; ok && i < paste_count; i++)
+                    ok = PasteTiles(&map, pastes + i * 12u);
+                if (ok)
+                    scene = MakeScene(&map, map_id, in, scene_size);
+            } else
                 fprintf(stderr, "[hd2d] map %02X: this ROM has another map "
                                 "than the 3D model\n", map_id);
             FreeMap(&map);

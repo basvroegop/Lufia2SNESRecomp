@@ -39,6 +39,8 @@ enum {
     FLOATER_MAX_HEIGHT = 12,
     /* Drawn this far or more above its owner's feet, a thing is carried. */
     CARRIED_ABOVE_FEET = 3,
+    /* Rows its own place may be off its carrier's. */
+    CARRY_LAG = 6,
     HERO_FIRST_PALETTE = 4,
     /* Interface coverage that counts as a panel behind a party member. */
     PANEL_ALPHA = 64,
@@ -700,6 +702,27 @@ static int DrawApart(const Lufia2Hd2dFrame *frame, Lufia2Hd2dScene *scene) {
         actor->picture_dy = (int16_t)(strip_y - own.y0);
         /* A column left empty, so that no tap reaches the next one. */
         strip_x += wide + 1;
+    }
+    /* What is carried over a head stands before its carrier's picture. It is
+     * an actor of its own whose place runs a step behind the carrier's, and
+     * his picture's last row goes up and down as he turns and walks: on its
+     * own feet a pot went behind his hair every other step. */
+    for (unsigned i = 0; i < scene->actor_count; i++) {
+        Lufia2Hd2dActor *thing = &scene->actor[i];
+        if (!(thing->loose || thing->kind == LUFIA2_HD2D_ACTOR_FLOATER) ||
+            thing->foot <= thing->y1 + CARRIED_ABOVE_FEET)
+            continue;
+        for (unsigned j = 0; j < scene->actor_count; j++) {
+            const Lufia2Hd2dActor *body = &scene->actor[j];
+            if (body->loose || body->kind == LUFIA2_HD2D_ACTOR_FLOATER ||
+                abs(body->x0 + body->x1 - thing->x0 - thing->x1) > 16 ||
+                abs(body->foot - thing->foot) > CARRY_LAG ||
+                thing->y1 < body->y0 - CARRY_LAG ||
+                thing->y1 > (body->y0 + body->y1) / 2)
+                continue;
+            thing->foot = (int16_t)(body->foot + 1);
+            break;
+        }
     }
     return strip_x;
 }
@@ -2389,6 +2412,15 @@ static void BuildField(const Lufia2Hd2dFrame *frame, Lufia2Hd2dScene *scene) {
                         }
                     }
                 }
+            /* Many at once: only when they were there a picture ago too. */
+            static uint32_t many_serial;
+            static uint8_t many_map;
+            if (known && n - flooded > LUFIA2_HD2D_FEW_PATCHES) {
+                known = many_map == field->map_id &&
+                        many_serial + 1u == frame->serial;
+                many_map = field->map_id;
+                many_serial = frame->serial;
+            }
             scene->ground.patches_known = known;
             scene->ground.patch_count = known ? n : 0;
             scene->ground.moved_count = known && !over ? m : 0;

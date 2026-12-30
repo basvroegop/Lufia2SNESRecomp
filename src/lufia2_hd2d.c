@@ -610,7 +610,10 @@ static void PutFieldSprite(Lufia2Hd2dFrame *frame, Lufia2Hd2dSprite sprite,
  * back for those frames: the tiles of the last frame the map explained,
  * under the same camera, and the sprites as they are. Only while the screen
  * is dimmed or blanked, and the map in the bank is still the one shown. */
-enum { FIELD_HOLD_FRAMES = 32 };
+enum { FIELD_HOLD_FRAMES = 32, FIELD_HOLD_BRIGHT = 12,
+       FIELD_HOLD_SINKING = 240,
+       /* The camera may still follow a step into the door. */
+       FIELD_HOLD_PIXELS = 24 };
 static struct {
     bool valid;
     uint32_t serial;            /* of the last frame shown, explained or held */
@@ -619,6 +622,7 @@ static struct {
     Lufia2FieldMap map;
     Lufia2Hd2dField field;
     bool holding;               /* while this frame's sprites are decoded */
+    bool sinking;               /* the last picture held was of sinking water */
 } s_field_shown;
 
 /* Whether a cell lies in a room that is not shown: as the map in the bank
@@ -861,22 +865,40 @@ static bool InTexture(const Lufia2FieldMap *map, int x, int y) {
                (unsigned)map->width * map->height;
 }
 
+/* `sinking`: the game scrolls the water's layer on its own while a lever
+ * lets it out or in, at full brightness and for a second or two. */
 static bool HoldField(const Ppu *ppu, const uint8_t *wram,
-                      Lufia2Hd2dFrame *frame, uint32_t serial) {
+                      Lufia2Hd2dFrame *frame, uint32_t serial,
+                      bool sinking) {
+    const unsigned most = sinking ? FIELD_HOLD_SINKING : FIELD_HOLD_FRAMES;
     Lufia2FieldMap map;
     if (!s_field_shown.valid || s_field_shown.serial + 1u != serial ||
-        s_field_shown.held >= FIELD_HOLD_FRAMES ||
+        s_field_shown.held >= most ||
         s_field_shown.generation != Lufia2MapLoadGeneration() ||
-        (!PPU_forcedBlank(ppu) && PPU_brightness(ppu) >= 15) ||
+        /* A door's fade starts a picture or two after the map is gone. */
+        (!sinking && !PPU_forcedBlank(ppu) && PPU_brightness(ppu) >= 15 &&
+         s_field_shown.held >= FIELD_HOLD_BRIGHT) ||
         !Lufia2FieldMapReadUnchecked(ppu, &map) ||
-        map.camera_x != s_field_shown.map.camera_x ||
-        map.camera_y != s_field_shown.map.camera_y ||
+        (!sinking &&
+         (abs(map.camera_x - s_field_shown.map.camera_x) > FIELD_HOLD_PIXELS ||
+          abs(map.camera_y - s_field_shown.map.camera_y) >
+              FIELD_HOLD_PIXELS)) ||
         map.width != s_field_shown.map.width ||
         map.height != s_field_shown.map.height)
         return false;
+    /* The scroll is the sinking water's then, not the camera's. */
+    if (sinking)
+        map = s_field_shown.map;
+    s_field_shown.sinking = sinking;
     s_field_shown.serial = serial;
     s_field_shown.held++;
     frame->field = s_field_shown.field;
+    const int moved_x = map.camera_x - s_field_shown.map.camera_x;
+    const int moved_y = map.camera_y - s_field_shown.map.camera_y;
+    frame->field.map_x += moved_x;
+    frame->field.map_y += moved_y;
+    frame->field.origin_x -= moved_x;
+    frame->field.origin_y -= moved_y;
     s_field_shown.holding = true;
     DecodeFieldSprites(ppu, wram, &map,
                        Lufia2Hd2dTownFor(frame->field.map_id) != NULL, frame);
@@ -884,6 +906,13 @@ static bool HoldField(const Ppu *ppu, const uint8_t *wram,
     frame->field.party_x = wram[WRAM_PLAYER_X] | (wram[WRAM_PLAYER_X + 1] << 8);
     frame->field.party_y = wram[WRAM_PLAYER_Y] | (wram[WRAM_PLAYER_Y + 1] << 8);
     return true;
+}
+
+/* The map last shown is built in 3D with water that comes and goes. */
+static bool Floods(void) {
+    const Lufia2Hd2dTown *town = s_field_shown.valid
+        ? Lufia2Hd2dTownFor(s_field_shown.field.map_id) : NULL;
+    return town && town->flood_count;
 }
 
 /* The map around the picture, or false when this frame is not a plain
@@ -895,8 +924,12 @@ static bool CaptureField(const Ppu *ppu, const uint8_t *wram,
     Lufia2FieldMap map;
     if (ppu->hScroll[1] != ppu->hScroll[0] ||
         ppu->vScroll[1] != ppu->vScroll[0] ||
-        (ppu->screenEnabled[0] & 0x13u) != 0x13u)
-        return false;
+        (ppu->screenEnabled[0] & 0x13u) != 0x13u) {
+        /* Water that sinks: one layer goes down, nothing else is off. */
+        return ppu->hScroll[1] == ppu->hScroll[0] &&
+               (ppu->screenEnabled[0] & 0x13u) == 0x13u && Floods() &&
+               HoldField(ppu, wram, frame, serial, true);
+    }
     for (unsigned y = 0; y < LUFIA2_HD2D_HEIGHT; y++) {
         const Ppu *line = (const Ppu *)(const void *)Lufia2LineRegisters(y);
         if (line && (line->hScroll[0] != ppu->hScroll[0] ||
@@ -907,7 +940,7 @@ static bool CaptureField(const Ppu *ppu, const uint8_t *wram,
             return false;
     }
     if (!Lufia2FieldMapRead(ppu, &map))
-        return HoldField(ppu, wram, frame, serial);
+        return HoldField(ppu, wram, frame, serial, s_field_shown.sinking);
 
     /* The map's number is that of the next map from the moment a door is
      * touched; the one on the screen is the last one that was loaded. */
@@ -1011,6 +1044,7 @@ static bool CaptureField(const Ppu *ppu, const uint8_t *wram,
     s_field_shown.serial = serial;
     s_field_shown.generation = Lufia2MapLoadGeneration();
     s_field_shown.held = 0;
+    s_field_shown.sinking = false;
     s_field_shown.map = map;
     s_field_shown.field = *field;
     return true;
