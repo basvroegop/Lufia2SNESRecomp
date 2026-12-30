@@ -146,6 +146,7 @@ bool Lufia2DevScriptInit(void) {
             command->kind = DEV_POKE;
             command->address = (uint32_t)strtoul(a, NULL, 16);
             command->value = (uint8_t)strtoul(b, NULL, 16);
+            command->count = !strcmp(c, "once"); /* one frame only */
         } else if (!strcmp(verb, "maps")) {
             command->kind = DEV_MAPS;
             command->value = !strcmp(a, "on");
@@ -209,7 +210,8 @@ void Lufia2DevScriptPoke(uint32_t frame, uint8_t *wram, size_t size) {
         const DevCommand *command = &s_commands[i];
         const uint32_t start = CommandFrame(command, command->frame);
         if (command->kind == DEV_POKE && start != DEV_NO_FRAME &&
-            frame >= start && command->address < size)
+            (command->count ? frame == start : frame >= start) &&
+            command->address < size)
             wram[command->address] = command->value;
         if (command->kind == DEV_MAPS && frame == start) {
             Lufia2Hd2dSetEnabled(LUFIA2_HD2D_MAP, command->value != 0);

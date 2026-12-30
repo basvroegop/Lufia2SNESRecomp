@@ -5189,6 +5189,7 @@ static void PutTownTiles(const Lufia2Hd2dTown *town, int tx, int ty,
                         up_gone = false;
                 }
             }
+            static const uint8_t black[4] = {0, 0, 0, 255};
             for (unsigned y = 0; y < 8u; y++)
                 for (unsigned x = 0; x < 8u; x++) {
                     const uint8_t *was =
@@ -5222,7 +5223,16 @@ static void PutTownTiles(const Lufia2Hd2dTown *town, int tx, int ty,
                                             !(drawn[i] & 0x0cu)))
                                      ? up
                                  : (drawn[i] & 1u) && low[3] ? low
-                                                             : was;
+                                 /* A hole the game puts in the floor (one
+                                  * that gives way) is see-through there:
+                                  * the black behind the map. */
+                                 : (drawn[i] & 1u) && was[3] && !up[3] &&
+                                         patch->lower_word !=
+                                             town->tile_lower[(size_t)ty *
+                                                  town->tiles_wide +
+                                              (size_t)tx + i]
+                                     ? black
+                                     : was;
                             break;
                         case 5: px = low[3] || low_gone ? low : was; break;
                         case 6: px = up[3] || up_gone ? up : was; break;
@@ -5577,7 +5587,8 @@ static int TownInTheWay(const Lufia2Hd2dTown *town, const Lufia2Hd2dGround *grou
  * and always under the black (a hidden passage): there the user wants to see
  * where the party goes ("maak muur en zwart allemaal transparant als speler
  * achter de muur staat, zodat hij nog te zien is", 2026-12-30). What covers
- * the party in the game too -- a statue, the wall over a door -- still does. */
+ * the party in the game too -- a statue, the wall over a door -- still does:
+ * in a door that opened the hole stays shut, however far up it they are. */
 static float TownPartyHole(const Lufia2Hd2dTown *town, const Lufia2Hd2dScene *scene,
                            const Lufia2Hd2dGround *ground, const float eye[3],
                            const float feet[3], float low) {
@@ -5609,9 +5620,12 @@ static float TownPartyHole(const Lufia2Hd2dTown *town, const Lufia2Hd2dScene *sc
         hidden = count >= 2;
         memcpy(was, feet, sizeof was);
     }
+    bool past;
+    const bool in_door =
+        TownLintel(town, feet[0], feet[2] - feet[1], &past) >= 0.0f || past;
     const uint32_t frames = scene->serial - seen;
     const float step = anew ? 1.0f : fminf((float)frames, 8.0f) / 8.0f;
-    open += hidden ? step : -step;
+    open += hidden && !in_door ? step : -step;
     open = fminf(fmaxf(open, 0.0f), 1.0f);
     seen = scene->serial;
     map_id = town->map_id;

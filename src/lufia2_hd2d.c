@@ -378,8 +378,13 @@ enum {
     WRAM_ACTOR_X = WRAM_PLAYER_X,
     WRAM_ACTOR_Y = WRAM_PLAYER_Y,
     WRAM_ACTOR_STATE = 0x0622,
-    WRAM_ACTOR_JUMP = 0x1dfae,       /* a byte a slot: not 0 in the air */
-    WRAM_ACTOR_JUMP_KIND = 0x1e1ae,  /* and this is not $FF then */
+    /* A byte a slot: the steps left of what an actor's picture is doing,
+     * and which of the animations that is. A jump over or off a ledge is
+     * one, whichever way it goes; laying a bomb and walking off are others,
+     * on which one stays on the ground. */
+    WRAM_ACTOR_JUMP = 0x1dfae,
+    WRAM_ACTOR_JUMP_KIND = 0x1e1ae,
+    ACTOR_JUMP_KIND = 0x07,
     WRAM_ACTOR_DRAW = 0x1e316,
     WRAM_ACTOR_LOOK = 0x05d2,        /* its sprite, as $83:A9EA keeps it */
     ACTOR_STATE_GONE = 0x04,
@@ -665,7 +670,8 @@ static void DecodeFieldSprites(const Ppu *ppu, const uint8_t *wram,
     unsigned actors = 0;
     for (unsigned slot = 0; slot < LUFIA2_HD2D_JUMP_SLOTS; slot++)
         frame->actor_jumps[slot] = wram[WRAM_ACTOR_JUMP + slot] != 0 &&
-                                   wram[WRAM_ACTOR_JUMP_KIND + slot] != 0xff;
+                                   wram[WRAM_ACTOR_JUMP_KIND + slot] ==
+                                       ACTOR_JUMP_KIND;
     /* With the run's list known, whose entries can be in it is as well. */
     const Reach *listed =
         s_reach_staged && s_reach_staged->listed ? s_reach_staged : NULL;

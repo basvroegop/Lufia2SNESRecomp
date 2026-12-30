@@ -706,12 +706,27 @@ static int DrawApart(const Lufia2Hd2dFrame *frame, Lufia2Hd2dScene *scene) {
     /* What is carried over a head stands before its carrier's picture. It is
      * an actor of its own whose place runs a step behind the carrier's, and
      * his picture's last row goes up and down as he turns and walks: on its
-     * own feet a pot went behind his hair every other step. */
+     * own feet a pot went behind his hair every other step. And what is
+     * held before the body (a bomb about to be laid) ends above his feet
+     * and yet comes before him in OAM: the game draws it over him, so it
+     * stands before him. */
     for (unsigned i = 0; i < scene->actor_count; i++) {
         Lufia2Hd2dActor *thing = &scene->actor[i];
-        if (!(thing->loose || thing->kind == LUFIA2_HD2D_ACTOR_FLOATER) ||
-            thing->foot <= thing->y1 + CARRIED_ABOVE_FEET)
+        if (!(thing->loose || thing->kind == LUFIA2_HD2D_ACTOR_FLOATER))
             continue;
+        if (thing->foot <= thing->y1 + CARRIED_ABOVE_FEET) {
+            for (unsigned j = i + 1; j < scene->actor_count; j++) {
+                const Lufia2Hd2dActor *body = &scene->actor[j];
+                if (body->loose || body->kind != LUFIA2_HD2D_ACTOR_HERO ||
+                    thing->x0 < body->x0 - CARRY_LAG ||
+                    thing->x1 > body->x1 + CARRY_LAG ||
+                    thing->y0 < body->y0 || thing->foot > body->foot)
+                    continue;
+                thing->foot = (int16_t)(body->foot + 1);
+                break;
+            }
+            continue;
+        }
         for (unsigned j = 0; j < scene->actor_count; j++) {
             const Lufia2Hd2dActor *body = &scene->actor[j];
             if (body->loose || body->kind == LUFIA2_HD2D_ACTOR_FLOATER ||
