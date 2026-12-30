@@ -49,6 +49,8 @@ enum {
     /* The status bar spans the picture and is at least this tall. */
     STATUS_BAR_MIN_COLUMNS = 224,
     STATUS_BAR_MIN_ROWS = 24,
+    /* And at most this. */
+    STATUS_BAR_ROWS = 56,
 };
 
 static uint8_t s_background[SCENE_PIXELS * 4];
@@ -829,8 +831,19 @@ static void CutOutStatusCards(const Lufia2Hd2dScene *scene) {
     static uint32_t stack[SCENE_PIXELS];
     static const uint8_t kBlack[3] = {0, 0, 0};
     const int width = (int)scene->width, height = (int)scene->height;
-    const int y1 = height;
-    int y0 = height;
+    /* Its last rule is black, and nothing where the world is black too. */
+    int y1 = height;
+    while (y1 > height - 4) {
+        const uint8_t *row =
+            s_interface + (size_t)(y1 - 1) * scene->width * 4;
+        unsigned opaque = 0;
+        for (int x = 0; x < width; x++)
+            opaque += row[x * 4 + 3] == 255;
+        if (opaque >= STATUS_BAR_MIN_COLUMNS)
+            break;
+        y1--;
+    }
+    int y0 = y1;
     while (y0 > 0) {
         const uint8_t *row =
             s_interface + (size_t)(y0 - 1) * scene->width * 4;
@@ -888,6 +901,121 @@ static void CutOutStatusCards(const Lufia2Hd2dScene *scene) {
         if (y < y1 - 1 &&
             Dissolve(pixel + (size_t)width * 4, plate, tolerance))
             stack[count++] = at + (uint32_t)width;
+    }
+}
+
+/* What a spell lays over the whole picture (fire, a red glow, a blizzard) is
+ * light or a veil on top of the scene, and the game has it end where its own
+ * picture does: at the sides of the room as drawn, above at the title's rows
+ * and below at the status bar. The scene goes on past all four, so there the
+ * veil goes on too, mirrored at the edge, which leaves no seam. It must run
+ * from side to side: a column of water or a window does not. One that opens
+ * as a circle goes on as that circle. */
+static bool WashAt(int width, int x, int y) {
+    const uint8_t *pixel =
+        s_interface + ((size_t)y * (size_t)width + (size_t)x) * 4u;
+    return pixel[3] != 255 && (pixel[0] | pixel[1] | pixel[2] | pixel[3]) &&
+           !ActorAt(x, y)[3];
+}
+
+static void SpreadWash(const Lufia2Hd2dScene *scene, int x0, int x1) {
+    enum {
+        EDGE = 8,               /* a pattern may leave out its last pixels */
+        LEAST_ROWS = 32,
+        TITLE_COLUMNS = 128,    /* a row of the title or of the status bar */
+        TOP_REACH = 24,         /* how far from the picture's top and bottom */
+        BOTTOM_REACH = 80,      /* the veil may end and still be its whole */
+        SEARCH = 48,            /* rows past whoever stands before it */
+    };
+    enum { NONE, SOME, WIDE };
+    static float middle = 88.0f;    /* of the circle, while both ends show */
+    uint8_t kind[LUFIA2_HD2D_HEIGHT] = {NONE};
+    const int width = (int)scene->width, height = (int)scene->height;
+    int first = -1, last = -1, top = -1, bottom = -1, rows = 0;
+    if (x1 - x0 < 192 || height > LUFIA2_HD2D_HEIGHT)
+        return;
+    for (int y = 0; y < height; y++) {
+        int count = 0, hidden = 0, solid = 0, left = width, right = -1;
+        for (int x = x0; x < x1; x++) {
+            const bool wash = WashAt(width, x, y);
+            const bool actor = ActorAt(x, y)[3] != 0;
+            solid += s_interface[((size_t)y * (size_t)width + (size_t)x) * 4u +
+                                 3u] == 255 && !actor;
+            count += wash;
+            hidden += actor;
+            if (wash || actor) {
+                if (x < left) left = x;
+                right = x;
+            }
+        }
+        if (solid > TITLE_COLUMNS || !count)
+            continue;
+        kind[y] = SOME;
+        if (first < 0) first = y;
+        last = y;
+        if (count * 2 < x1 - x0 - hidden || left > x0 + EDGE ||
+            right < x1 - 1 - EDGE)
+            continue;
+        kind[y] = WIDE;
+        rows++;
+        if (top < 0) top = y;
+        bottom = y;
+    }
+    if (rows < LEAST_ROWS)
+        return;
+
+    /* Past its widest rows it narrows: a circle, that reaches the edge in
+     * the first of them. */
+    float reach = 1e9f;
+    const float across = (float)(x0 + x1) * 0.5f;
+    if (top > first + 2 || bottom < last - 2) {
+        if (top > first + 2 && bottom < last - 2)
+            middle = (float)(top + bottom) * 0.5f;
+        const float up = top > first + 2 ? middle - (float)top
+                                         : (float)bottom - middle;
+        const float half = (float)(x1 - x0) * 0.5f;
+        reach = half * half + up * up;
+    }
+    for (int y = 0; y < height; y++) {
+        int row = y;
+        if (y < first && first <= TOP_REACH)
+            row = 2 * first - 1 - y;
+        else if (y > last && last >= height - BOTTOM_REACH)
+            row = 2 * last + 1 - y;
+        else if (y < first || y > last)
+            continue;
+        if (row < first) row = first;
+        if (row > last) row = last;
+        for (int x = 0; x < width; x++) {
+            if (row == y && x >= x0 && x < x1)
+                continue;
+            uint8_t *to =
+                s_interface + ((size_t)y * (size_t)width + (size_t)x) * 4u;
+            const float dx = (float)x + 0.5f - across;
+            const float dy = (float)y - middle;
+            if (to[3] == 255 || dx * dx + dy * dy > reach)
+                continue;
+            int from = x < x0 ? 2 * x0 - 1 - x : x >= x1 ? 2 * x1 - 1 - x : x;
+            if (from < x0) from = x0;
+            if (from >= x1) from = x1 - 1;
+            /* Who stands there hides it: the same column, further on. */
+            int at = row;
+            for (int step = 1; step <= SEARCH; step++) {
+                if (kind[at] == NONE || ActorAt(from, at)[3] ||
+                    (reach < 1e9f && kind[at] != WIDE &&
+                     !WashAt(width, from, at))) {
+                    const int next =
+                        row + (step & 1 ? (step + 1) / 2 : -step / 2);
+                    if (next >= first && next <= last)
+                        at = next;
+                } else {
+                    break;
+                }
+            }
+            if (WashAt(width, from, at))
+                memcpy(to, s_interface +
+                       ((size_t)at * (size_t)width + (size_t)from) * 4u, 4);
+        }
     }
 }
 
@@ -2905,6 +3033,13 @@ void Lufia2Hd2dBuildScene(const Lufia2Hd2dFrame *frame,
             rgb[2] = (uint8_t)world;
             SolveInterface(rgb, frame->flat[i], plain, line,
                            s_interface + i * 4);
+            /* The status bar's black (its rules, the bars' insides) before a
+             * room that has gone black for a spell: the bar's all the same,
+             * or it is not known for one strip. */
+            if (y + STATUS_BAR_ROWS >= height && Alpha(plain) &&
+                SameColour(frame->flat[i], plain))
+                PutRgba(s_interface + i * 4,
+                        frame->flat[i] | 0xff000000u);
         }
     }
     if (x1 <= x0) {
@@ -2917,6 +3052,7 @@ void Lufia2Hd2dBuildScene(const Lufia2Hd2dFrame *frame,
         (float)covered / (float)((size_t)(x1 - x0) * height);
 
     CutOutStatusCards(scene);
+    SpreadWash(scene, (int)x0, (int)x1);
     BuildActors(frame, scene);
 }
 
