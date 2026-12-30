@@ -880,6 +880,9 @@ add_custom_command(TARGET Lufia2Recomp POST_BUILD
 # What stands on each town's and dungeon's map, drawn in tools/hd2d_editor:
 # tile coordinates only, no graphics. The 3D models beside it (.l2m) hold none
 # either; tools/hd2d_town/pack_town.py makes them.
+# A changed or new model links the game again, so that it is copied.
+file(GLOB LUFIA2_HD2D_ASSETS CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/assets/hd2d/*")
+set_property(TARGET Lufia2Recomp APPEND PROPERTY LINK_DEPENDS ${LUFIA2_HD2D_ASSETS})
 add_custom_command(TARGET Lufia2Recomp POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E make_directory
         "$<TARGET_FILE_DIR:Lufia2Recomp>/assets/hd2d"
