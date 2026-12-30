@@ -41,6 +41,8 @@ enum {
     CARRIED_ABOVE_FEET = 3,
     /* Rows its own place may be off its carrier's. */
     CARRY_LAG = 6,
+    /* How far over a head a thing thrown up still belongs before the body. */
+    THROWN_ABOVE = 28,
     HERO_FIRST_PALETTE = 4,
     /* Interface coverage that counts as a panel behind a party member. */
     PANEL_ALPHA = 64,
@@ -714,8 +716,27 @@ static int DrawApart(const Lufia2Hd2dFrame *frame, Lufia2Hd2dScene *scene) {
      * stands before him. */
     for (unsigned i = 0; i < scene->actor_count; i++) {
         Lufia2Hd2dActor *thing = &scene->actor[i];
-        if (!(thing->loose || thing->kind == LUFIA2_HD2D_ACTOR_FLOATER))
+        if (!(thing->loose || thing->kind == LUFIA2_HD2D_ACTOR_FLOATER)) {
+            /* A figure the game draws over one it does not stand below is
+             * held there too, and is as wide as it likes: the dish Tia
+             * carries in over her head and throws up (map 04) stood behind
+             * her, in the stove and the wall. */
+            if (frame->kind != LUFIA2_HD2D_MAP ||
+                thing->kind != LUFIA2_HD2D_ACTOR_HERO || thing->jumps)
+                continue;
+            int before = thing->foot;
+            for (unsigned j = i + 1; j < scene->actor_count; j++) {
+                const Lufia2Hd2dActor *body = &scene->actor[j];
+                if (!body->loose && !body->jumps &&
+                    body->kind == LUFIA2_HD2D_ACTOR_HERO &&
+                    abs(body->x0 + body->x1 - thing->x0 - thing->x1) <= 16 &&
+                    thing->y1 >= body->y0 - THROWN_ABOVE &&
+                    thing->foot <= body->foot && before <= body->foot)
+                    before = body->foot + 1;
+            }
+            thing->foot = (int16_t)before;
             continue;
+        }
         if (thing->foot <= thing->y1 + CARRIED_ABOVE_FEET) {
             for (unsigned j = i + 1; j < scene->actor_count; j++) {
                 const Lufia2Hd2dActor *body = &scene->actor[j];
