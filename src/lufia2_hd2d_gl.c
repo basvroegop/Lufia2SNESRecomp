@@ -1797,6 +1797,12 @@ static const char kTownFragment[] =
     "uniform vec2 u_behind;\n"
     /* What the game draws where no room is shown, as it is cleared. */
     "uniform vec3 u_backdrop;\n"
+    /* A wall or the black round the rooms that hides the party from this
+     * eye: xyz the party's middle, w how far the hole round it is open; the
+     * hole's radius, sharp and faded, and the height it begins at. */
+    "uniform vec4 u_party;\n"
+    "uniform vec3 u_party_hole;\n"
+    "uniform vec3 u_party_eye;\n"
     "in vec2 v_uv;\n"
     "flat in float v_tex;\n"
     "in vec3 v_n;\n"
@@ -1849,6 +1855,22 @@ static const char kTownFragment[] =
     "  }\n"
     "  vec2 at;\n"
     "  vec4 c = atlas(v_uv, v_tex, at);\n"
+    /* Only now, when what needs its neighbours on screen has been found: a
+     * screen of dots on the screen's pixels, more open nearer the party. */
+    "  if (u_party.w > 0.0 && v_wp.y > u_party_hole.z) {\n"
+    "    vec3 to = u_party.xyz - u_party_eye;\n"
+    "    vec3 here = v_wp - u_party_eye;\n"
+    "    float far = length(to);\n"
+    "    if (dot(here, to) / far < far - 7.0) {\n"
+    "      float off = length(normalize(here) - to / far) * far;\n"
+    "      float open = u_party.w * (1.0 - smoothstep(u_party_hole.x,\n"
+    "                                                 u_party_hole.y, off));\n"
+    "      const float dots[16] = float[16](0.0, 8.0, 2.0, 10.0, 12.0, 4.0,\n"
+    "          14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);\n"
+    "      ivec2 q = ivec2(gl_FragCoord.xy) & 3;\n"
+    "      if (open > (dots[q.y * 4 + q.x] + 0.5) / 16.0) discard;\n"
+    "    }\n"
+    "  }\n"
     /* The rock round a cave's rooms (12): it always covers. Black, or by a
      * room not shown, it is the backdrop, as the void under a rim. */
     "  if (kind == 12 && (max(c.r, max(c.g, c.b)) < 0.06 ||\n"
@@ -3749,6 +3771,10 @@ static float kTownUpright = 1.0f;
 /* The party's feet below the game's position of it (the top left of its
  * cell), in map rows. */
 static const float kTownPartyFeet = 15.0f;
+/* The hole in a wall or the black that hides the party, in map pixels: all
+ * open within the first, closed beyond the second. */
+static const float kTownHoleSharp = 26.0f;
+static const float kTownHoleFaded = 48.0f;
 /* How much nearer the eye a room's front rim is drawn, in map pixels at
  * the party (user, 2026-12-29: "ik wil nog steeds dat Maxim bij die
  * onderste zwarte 'muur' er onder zit ipv erboven"): a sprite on the rim's
@@ -5396,6 +5422,144 @@ static bool TownJump(const Lufia2Hd2dTown *town, const Lufia2Hd2dActor *actor,
     return true;
 }
 
+enum { TOWN_ROCK = 12 };       /* the black round the rooms, a top */
+
+/* The triangles that can come between a place and the eye: near it, before
+ * it, rising over `low`. */
+static unsigned TownNear(const Lufia2Hd2dTown *town, const float from[3],
+                         float low, unsigned *near, unsigned most) {
+    enum { F = LUFIA2_HD2D_TOWN_FLOATS, ACROSS = 96, BEFORE = 192 };
+    unsigned count = 0;
+    for (unsigned i = 0; i + 3 <= town->surface_from && count < most; i += 3) {
+        const float *a = town->v + (size_t)i * F, *b = a + F, *c = b + F;
+        if (fabsf(a[0] - from[0]) > ACROSS || a[2] - from[2] > BEFORE ||
+            (a[2] < from[2] && b[2] < from[2] && c[2] < from[2]) ||
+            (a[1] <= low && b[1] <= low && c[1] <= low))
+            continue;
+        const int kind = (int)(a[9] + 0.5f) & 15;
+        if (((int)(a[9] + 0.5f) & LUFIA2_HD2D_TOWN_WALK) || kind == 11 ||
+            kind == LUFIA2_HD2D_TOWN_GROUND || kind == LUFIA2_HD2D_TOWN_SPRITE)
+            continue;
+        near[count++] = i;
+    }
+    return count;
+}
+
+/* What of the town a ray from `from` along `along` meets: 0 nothing,
+ * bit 0 what stands there, bit 1 the black round the rooms; and only what rises over
+ * `low`, of the triangles `near`. Faces turned away are not drawn; nor are
+ * cut-out texels, tiles the game has changed (a wall slid open) and, but for
+ * the black, the pictures of rooms not shown. */
+static int TownInTheWay(const Lufia2Hd2dTown *town, const Lufia2Hd2dGround *ground,
+                        const unsigned *near, unsigned count,
+                        const float from[3], const float along[3], float low) {
+    enum { F = LUFIA2_HD2D_TOWN_FLOATS };
+    int met = 0;
+    for (unsigned i = 0; i < count; i++) {
+        const float *a = town->v + (size_t)near[i] * F, *b = a + F, *c = b + F;
+        const int kind = (int)(a[9] + 0.5f) & 15;
+        const float e1[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+        const float e2[3] = {c[0] - a[0], c[1] - a[1], c[2] - a[2]};
+        const float n[3] = {e1[1] * e2[2] - e1[2] * e2[1],
+                            e1[2] * e2[0] - e1[0] * e2[2],
+                            e1[0] * e2[1] - e1[1] * e2[0]};
+        const float slope = n[0] * along[0] + n[1] * along[1] + n[2] * along[2];
+        if (!(slope > 1e-4f))
+            continue;
+        const float s[3] = {a[0] - from[0], a[1] - from[1], a[2] - from[2]};
+        const float t = (s[0] * n[0] + s[1] * n[1] + s[2] * n[2]) / slope;
+        if (!(t > 0.02f))
+            continue;
+        const float p[3] = {from[0] + along[0] * t, from[1] + along[1] * t,
+                            from[2] + along[2] * t};
+        if (p[1] <= low)
+            continue;
+        const float q[3] = {p[0] - a[0], p[1] - a[1], p[2] - a[2]};
+        const float nn = n[0] * n[0] + n[1] * n[1] + n[2] * n[2];
+        const float u = ((q[1] * e2[2] - q[2] * e2[1]) * n[0] +
+                         (q[2] * e2[0] - q[0] * e2[2]) * n[1] +
+                         (q[0] * e2[1] - q[1] * e2[0]) * n[2]) / nn;
+        const float w = ((e1[1] * q[2] - e1[2] * q[1]) * n[0] +
+                         (e1[2] * q[0] - e1[0] * q[2]) * n[1] +
+                         (e1[0] * q[1] - e1[1] * q[0]) * n[2]) / nn;
+        if (u < 0.0f || w < 0.0f || u + w > 1.0f)
+            continue;
+        if (kind == TOWN_ROCK) {
+            met |= 2;
+            continue;
+        }
+        const int px = (int)(a[3] + u * (b[3] - a[3]) + w * (c[3] - a[3]));
+        const int py = (int)(a[4] + u * (b[4] - a[4]) + w * (c[4] - a[4]));
+        const unsigned layer = (unsigned)(a[5] + 0.5f);
+        if (px < 0 || py < 0 || px >= (int)town->tex_w ||
+            py >= (int)town->tex_h || layer >= town->textures ||
+            town->texels[(((size_t)layer * town->tex_h + (size_t)py) *
+                              town->tex_w + (size_t)px) * 4u + 3u] < 128u)
+            continue;
+        const unsigned tx = (unsigned)px / 8u, ty = (unsigned)py / 8u;
+        if (s_gl.town_shown && town->tile_lower && tx < town->tiles_wide &&
+            ty < town->tiles_high) {
+            const size_t at = (size_t)ty * town->tiles_wide + tx;
+            if (s_gl.town_shown[at] !=
+                (((uint32_t)town->tile_lower[at] << 16) | town->tile_upper[at]))
+                continue;
+        }
+        const int cx = (int)p[0] / 16, cy = (int)floorf((p[2] - p[1]) / 16.0f);
+        if (s_gl.town_masked && ground->hidden && cx >= 0 && cy >= 0 &&
+            cx < (int)ground->cells_wide && cy < (int)ground->cells_high &&
+            ground->hidden[(size_t)cy * ground->cells_wide + (size_t)cx])
+            continue;
+        met |= 1;
+    }
+    return met;
+}
+
+/* How far the hole round the party is open, 0 to 1. Open where a wall or the
+ * black hides it from this eye though the game's own picture would show it,
+ * and always under the black (a hidden passage): there the user wants to see
+ * where the party goes ("maak muur en zwart allemaal transparant als speler
+ * achter de muur staat, zodat hij nog te zien is", 2026-12-30). What covers
+ * the party in the game too -- a statue, the wall over a door -- still does. */
+static float TownPartyHole(const Lufia2Hd2dTown *town, const Lufia2Hd2dScene *scene,
+                           const Lufia2Hd2dGround *ground, const float eye[3],
+                           const float feet[3], float low) {
+    static float open;
+    static uint32_t seen;
+    static unsigned map_id;
+    static float was[3];
+    static bool hidden;
+    const bool anew = map_id != town->map_id || scene->brightness < 0.5f ||
+                      scene->serial - seen > 30u;
+    if (anew || memcmp(was, feet, sizeof was)) {
+        static const float game[3] = {0.0f, 1.0f, 1.0f};
+        static unsigned near[4096];
+        const unsigned most =
+            TownNear(town, feet, low, near, sizeof near / sizeof near[0]);
+        int count = 0;
+        for (int k = 0; k < 6; k++) {
+            const float at[3] = {feet[0] + (k & 1 ? 5.0f : -5.0f),
+                                 feet[1] + 6.0f + (float)(k >> 1) * 9.0f,
+                                 feet[2]};
+            const float to[3] = {eye[0] - at[0], eye[1] - at[1], eye[2] - at[2]};
+            if (!TownInTheWay(town, ground, near, most, at, to, low))
+                continue;
+            const int also = TownInTheWay(town, ground, near, most,
+                                          at, game, low);
+            if (!also || (also & 2))
+                count++;
+        }
+        hidden = count >= 2;
+        memcpy(was, feet, sizeof was);
+    }
+    const uint32_t frames = scene->serial - seen;
+    const float step = anew ? 1.0f : fminf((float)frames, 8.0f) / 8.0f;
+    open += hidden ? step : -step;
+    open = fminf(fmaxf(open, 0.0f), 1.0f);
+    seen = scene->serial;
+    map_id = town->map_id;
+    return open;
+}
+
 /* Whether what stands over a pit goes down into it: a body always; a loose
  * thing only when it was down there as the room came up (a small creature),
  * or climbed down. What appears over a pit later, or comes in over its edge
@@ -6018,6 +6182,21 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
     Set2f(&s_gl.town, "u_behind", (float)ground->party_y + kTownPartyFeet,
           room && !plain ? 1.0f : 0.0f);
     Set3f(&s_gl.town, "u_backdrop", dark);
+    {
+        const float x = (float)ground->party_x + 8.0f;
+        const float row = (float)ground->party_y + kTownPartyFeet;
+        const float high = TownStandLift(town, x, row);
+        const float feet[3] = {x, high, row + high};
+        const float low = fmaxf(high, 0.0f) + 8.0f;
+        const float open = room && !plain
+                               ? TownPartyHole(town, scene, ground, eye, feet, low)
+                               : 0.0f;
+        glUniform4f(Uniform(&s_gl.town, "u_party"), x, high + 14.0f,
+                    row + high, open);
+        Set3f(&s_gl.town, "u_party_hole",
+              (const float[3]){kTownHoleSharp, kTownHoleFaded, low});
+        Set3f(&s_gl.town, "u_party_eye", eye);
+    }
     {
         /* The front rim this much nearer the eye where the party stands:
          * enough for a sprite on it (its feet up to 8 px before it). */
