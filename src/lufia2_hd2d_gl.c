@@ -6551,6 +6551,9 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
      * For their shadows the same sprites turn round their feet to face the
      * sun, into the reflections' room, which a town does not use. */
     int actor_vertices, contact_vertices, pillar_vertices;
+    enum { MAX_OVER = 16 };
+    static float over[MAX_OVER * QUAD_VERTICES * QUAD_FLOATS];
+    int over_vertices = 0;
     static float pillars[MAX_PILLARS * PILLAR_QUADS * QUAD_VERTICES *
                          QUAD_FLOATS];
     bool sprites_cast = false;
@@ -6611,6 +6614,18 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
                     corner[c][2] = south + rows[c >> 1] + high;
                 }
                 out = PutQuad(out, corner, a, clip);
+                continue;
+            }
+            if (actor->over && !plain) {
+                for (int c = 0; c < 4; c++) {
+                    corner[c][1] += climbed;
+                    corner[c][2] += climbed;
+                }
+                if (over_vertices + 6 <= MAX_OVER * QUAD_VERTICES) {
+                    PutQuad(over + over_vertices * QUAD_FLOATS, corner, a,
+                            clip);
+                    over_vertices += QUAD_VERTICES;
+                }
                 continue;
             }
             /* Past a door, behind the wall over it: nothing of it shows. */
@@ -6862,7 +6877,7 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
     }
 
     /* The sprites, drawn after the town. */
-    if (actor_vertices || pillar_vertices) {
+    if (actor_vertices || pillar_vertices || over_vertices) {
         glDisable(GL_CULL_FACE);
         glUseProgram(s_gl.town_actor.id);
         Set4f(&s_gl.town_actor, "u_flash", 1.0f, 0.0f, 0.0f, 0.0f);
@@ -6873,6 +6888,11 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
         Set1i(&s_gl.town_actor, "u_actors", 0);
         SetCast(&s_gl.town_actor, scene);
         DrawBatch(&s_gl.town_actor, s_batches.actors, actor_vertices);
+        if (over_vertices) {
+            glDisable(GL_DEPTH_TEST);
+            DrawBatch(&s_gl.town_actor, over, over_vertices);
+            glEnable(GL_DEPTH_TEST);
+        }
         DrawBatch(&s_gl.town_actor, pillars, pillar_vertices);
     }
 

@@ -365,7 +365,7 @@ static void AddActor(Lufia2Hd2dScene *scene, Lufia2Hd2dActorKind kind,
     actor->foot = (int16_t)box.y1;
     actor->picture_dx = actor->picture_dy = 0;
     actor->owner = 0;
-    actor->loose = false;
+    actor->loose = actor->over = false;
     actor->jumps = false;
     actor->place = 0;
 }
@@ -472,7 +472,7 @@ static void BuildActors(const Lufia2Hd2dFrame *frame,
         if (!used[i] || Root(parent, i) != i)
             continue;
         Box cluster = {0, 0, 0, 0};
-        bool any = false, hero = false, loose = true;
+        bool any = false, hero = false, loose = true, over = true;
         int owner = -1, feet = 0;
         for (unsigned j = i; j < frame->sprite_count; j++) {
             if (!used[j] || Root(parent, j) != i)
@@ -489,6 +489,7 @@ static void BuildActors(const Lufia2Hd2dFrame *frame,
                 feet = frame->sprite_owner_feet[j];
             owner = owner < 0 || owner == whose ? whose : 0;
             loose = loose && !gridded[j];
+            over = over && whose > 40 && sprite->priority >= 3;
             if (!any) {
                 cluster = tight;
                 any = true;
@@ -533,6 +534,7 @@ static void BuildActors(const Lufia2Hd2dFrame *frame,
             s_actor_loose[added] = loose;
             scene->actor[added].owner = s_actor_owner[added];
             scene->actor[added].loose = loose;
+            scene->actor[added].over = over && frame->kind == LUFIA2_HD2D_MAP;
             scene->actor[added].place = (int16_t)feet;
             scene->actor[added].jumps =
                 owner > 0 && owner <= LUFIA2_HD2D_JUMP_SLOTS &&

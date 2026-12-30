@@ -153,6 +153,16 @@ def find_pastes(m, words):
         out.append(found)
     else:
         return sorted(out)
+    # Cell by cell (grass that has grown, map 62): each from a cell that
+    # stays as the ROM has it, so that the order does not matter.
+    differ = (rom != new).any(0)
+    kept = [(x, y) for y in range(0, TH, 2) for x in range(0, TW, 2)
+            if not differ[y:y + 2, x:x + 2].any()]
+    source = {rom[:, y:y + 2, x:x + 2].tobytes(): (x, y) for x, y in reversed(kept)}
+    cells = sorted({(int(x) & ~1, int(y) & ~1) for x, y in zip(xs, ys)})
+    found = [source.get(new[:, y:y + 2, x:x + 2].tobytes()) for x, y in cells]
+    if all(found) and len(cells) <= 256:
+        return [(x, x + 1, y, y + 1) + q for (x, y), q in zip(cells, found)]
     raise SystemExit('the scene was built from another map than the ROM holds')
 
 

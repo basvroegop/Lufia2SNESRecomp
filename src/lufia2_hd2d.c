@@ -814,12 +814,13 @@ static void DecodeFieldSprites(const Ppu *ppu, const uint8_t *wram,
                     whose = nearest;
             }
         }
-        bool hidden = false, leader = false;
+        bool hidden = false, leader = false, tool = false;
         if (whose >= 0) {
             x = place[whose].x;
             y = place[whose].y;
             hidden = actor[whose].hidden;
             leader = actor[whose].leader;
+            tool = actor[whose].slot >= 40u;
             if (current >= 0 && current != whose)
                 actor[current].done = true;
             current = whose;
@@ -838,8 +839,9 @@ static void DecodeFieldSprites(const Ppu *ppu, const uint8_t *wram,
          * cover them; past the screen, only the room that is shown. A town
          * built in 3D has no such tiles, so there one in a room that is not
          * shown is left out wherever it stands: all but the party leader,
-         * whom the game shows going out by the door. */
-        if (hidden && ((built && !leader) ||
+         * whom the game shows going out by the door, and what the party
+         * uses (the tools' icons fly past the walls). */
+        if (hidden && ((built && !leader && !tool) ||
                        x + sprite.width <= 0 || x >= kPpuXPixels ||
                        y + sprite.height <= 0 || y >= LUFIA2_HD2D_HEIGHT))
             continue;
