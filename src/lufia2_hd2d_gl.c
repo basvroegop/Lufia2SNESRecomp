@@ -5223,6 +5223,29 @@ static float TownDoorLift(const Lufia2Hd2dTown *town, float map_x,
     return y > ty && front > map_row ? front - map_row + 0.5f : 0.0f;
 }
 
+/* A shot, or what else is loose, in the middle of something small that
+ * stands (an arrow that flies on over bushes): the game draws it over that,
+ * unless the map says it covers sprites. How far in front of the thing's own
+ * place the face of what stands in its cell is, 0 where nothing does. */
+static float TownLooseLift(const Lufia2Hd2dTown *town, float west, float east,
+                           float map_row) {
+    if (!town->tile_lower || west < 0.0f || map_row < 1.0f)
+        return 0.0f;
+    const int ty = (int)((map_row - 1.0f) / 8.0f);
+    const int x0 = (int)(west / 8.0f), x1 = (int)((east - 1.0f) / 8.0f);
+    int front = -1;
+    for (int y = ty; y <= (ty | 1) && y < (int)town->tiles_high; y++)
+        for (int x = x0; x <= x1 && x < (int)town->tiles_wide; x++) {
+            const size_t t = (size_t)y * town->tiles_wide + (size_t)x;
+            if (!(town->tile_drawn[t] & 0x0eu))
+                continue;
+            if ((town->tile_lower[t] | town->tile_upper[t]) & 0x2000u)
+                return 0.0f;
+            front = y + 1;
+        }
+    return front < 0 ? 0.0f : (float)front * 8.0f - map_row + 0.5f;
+}
+
 /* The row above which the map is drawn over whoever stands in a door that
  * opened (its lintel, the wall over it), or -1 where the game draws them
  * over the wall. `*past`: their feet are past the opening, behind the wall
@@ -5887,8 +5910,11 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
              * climb the door's face as it walks in, seen by this camera;
              * so it comes nearer along this camera's own rays, scaled about
              * the eye: the same picture, only in front. Its shadow stays. */
-            const float ahead =
+            float ahead =
                 TownDoorLift(town, pivot, south + foot) - fmaxf(raised, 0.0f);
+            if (actor->loose && !(stand > 0.0f))
+                ahead = fmaxf(ahead, TownLooseLift(town, east + x0, east + x1,
+                                                   south + foot));
             if (ahead > 0.0f) {
                 const float feet = south + foot + raised;
                 const float k = (eye[2] - feet - ahead) / (eye[2] - feet);
