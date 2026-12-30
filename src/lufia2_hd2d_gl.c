@@ -1729,7 +1729,8 @@ static const char kBlitFragment[] =
     "                  ivec2(u_hide_size.xy) - 1);\n" \
     "  return texelFetch(u_hide, c, 0).r > 0.5;\n" \
     "}\n" \
-    /* A made-up face borrows its picture, perhaps from another room: it is \
+    /* A made-up face (kind 1, or 4: the side of a pit or a terrace) \
+     * borrows its picture, perhaps from another room: it is \
      * shown with the room it stands in, by the picture pixel on its own \
      * ray, on either side of it (a side wall stands on a room's edge). */ \
     "bool hidden_face(vec2 texel, bool made, vec3 p) {\n" \
@@ -1894,7 +1895,7 @@ static const char kTownFragment[] =
     "    o_colour = vec4(u_backdrop, town_finish(vec3(0.0), v_wp).a);\n"
     "    return;\n"
     "  }\n"
-    "  if (c.a < 0.5 || hidden_face(floor(at), kind == 1, v_wp)) discard;\n"
+    "  if (c.a < 0.5 || hidden_face(floor(at), kind == 1 || kind == 4, v_wp)) discard;\n"
     "  vec3 rgb = c.rgb / c.a;\n"
     "  vec3 lin = rgb * rgb;\n"
     "  if (u_plain < 0.5) {\n"
@@ -1944,7 +1945,8 @@ static const char kTownDepthVertex[] =
     "void main(void) {\n"
     "  v_uv = a_uv;\n"
     "  v_tex = a_tex;\n"
-    "  v_made = (int(a_kind + 0.5) & 15) == 1 ? 1.0 : 0.0;\n"
+    "  int kind = int(a_kind + 0.5) & 15;\n"
+    "  v_made = kind == 1 || kind == 4 ? 1.0 : 0.0;\n"
     "  v_wp = a_pos;\n"
     /* The void under a front rim (11) and the rock round a cave's rooms
      * (12) throw no shadow, stand for nothing seen from above. */
