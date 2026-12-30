@@ -378,11 +378,15 @@ typedef struct Lufia2Hd2dTilePatch {
  * Of the tiles that show as built but are animated, a few braziers are a
  * dozen, a canal a few hundred; more than LUFIA2_HD2D_MOVED_PATCHES at once
  * is a palette fading or the characters of another map, and none of them
- * is drawn anew. */
+ * is drawn anew -- unless no more than LUFIA2_HD2D_CYCLED_ROWS palette rows
+ * changed: a fade turns every row, a lake of lava (Ruby Cave B3, 1500 tiles
+ * of the window) only its own. */
 enum {
     LUFIA2_HD2D_FEW_PATCHES = 64,
     LUFIA2_HD2D_TILE_PATCHES = 1024,
     LUFIA2_HD2D_MOVED_PATCHES = 512,
+    LUFIA2_HD2D_CYCLED_PATCHES = 4096,
+    LUFIA2_HD2D_CYCLED_ROWS = 2,
     /* Besides these: the tiles of a channel the party fills with water. */
     LUFIA2_HD2D_FLOOD_PATCHES = 1024
 };

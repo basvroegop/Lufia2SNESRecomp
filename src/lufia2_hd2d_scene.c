@@ -915,7 +915,7 @@ static uint8_t s_upper[FIELD_PIXELS * 4];
 static uint8_t s_water[FIELD_PIXELS * 4];   /* water on its way up or down */
 static Lufia2Hd2dTilePatch s_patches[LUFIA2_HD2D_TILE_PATCHES +
                                      LUFIA2_HD2D_FLOOD_PATCHES];
-static Lufia2Hd2dTilePatch s_moved[LUFIA2_HD2D_MOVED_PATCHES];
+static Lufia2Hd2dTilePatch s_moved[LUFIA2_HD2D_CYCLED_PATCHES];
 static uint8_t s_relief[FIELD_PIXELS * 4];
 /* Height of a room's walls at each pixel of the window. */
 static uint8_t s_ramp[FIELD_PIXELS];
@@ -2442,6 +2442,12 @@ static void BuildField(const Lufia2Hd2dFrame *frame, Lufia2Hd2dScene *scene) {
         FindUprights(field, built);
         if (built && built->tile_lower) {
             const bool watched = WatchDrawn(field, frame->vram, built);
+            unsigned turned = 0;
+            for (unsigned row = 0; row < 8u; row++)
+                turned += s_drawn_with.colours[row] != 0;
+            const unsigned most = turned <= LUFIA2_HD2D_CYCLED_ROWS
+                                      ? LUFIA2_HD2D_CYCLED_PATCHES
+                                      : LUFIA2_HD2D_MOVED_PATCHES;
             const int x0 = (field->origin_x + field->map_x) / 8;
             const int y0 = (field->origin_y + field->map_y) / 8;
             unsigned n = 0, m = 0, flooded = 0;
@@ -2476,7 +2482,7 @@ static void BuildField(const Lufia2Hd2dFrame *frame, Lufia2Hd2dScene *scene) {
                             break;
                         }
                         p = &s_patches[n++];
-                    } else if (m < LUFIA2_HD2D_MOVED_PATCHES) {
+                    } else if (m < most) {
                         p = &s_moved[m++];
                     } else {
                         over = true;
