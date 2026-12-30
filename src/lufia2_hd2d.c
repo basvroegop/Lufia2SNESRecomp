@@ -182,6 +182,7 @@ bool Lufia2Hd2dEnabled(Lufia2Hd2dKind kind) {
            s_available && !Lufia2ProgramIsJapanese();
 }
 
+
 bool Lufia2Hd2dBeginFrame(Ppu *ppu, const Lufia2BattleState *battle,
                          Lufia2Hd2dShown shown, unsigned frame_width,
                          unsigned extra, int *render_flags) {
@@ -956,6 +957,20 @@ static bool Floods(void) {
     return town && town->flood_count;
 }
 
+/* Whether the map shows the floor of a pit at tile x, y, or the wall down to
+ * it: what lies there at the height of the floor (a plank) lies on the
+ * water, not on the bank. */
+static bool OverPit(const Lufia2Hd2dTown *town, int x, int y) {
+    const int px = x * 8 + 4, py = y * 8 + 4;
+    for (unsigned i = 0; i < town->stand_count; i++) {
+        const int16_t *box = town->stands + (size_t)i * 5u;
+        if (box[4] < 0 && px >= box[0] && px < box[1] &&
+            py >= box[2] + box[4] && py < box[3])
+            return true;
+    }
+    return false;
+}
+
 /* Takes moving water off the field's upper layer, which shows what lay there
  * before (over the pit: what the scene was built with), and hands it over on
  * its own (`water`). */
@@ -1013,8 +1028,18 @@ static void FindWater(Lufia2Hd2dField *field) {
         const int y = y0 + (int)(at / field->tiles_wide);
         const bool in = x >= 0 && y >= 0 && Lufia2Hd2dTownFloods(town, x, y);
         /* What did not change is no water (a plank on the bank). */
-        const uint16_t word = Lufia2FieldMapTile(0, x, y + s_water.stood / 8);
-        s_water.full[at] = in && word != s_water.before[at] ? word : 0u;
+        const int row = y + s_water.stood / 8;
+        const uint16_t word = Lufia2FieldMapTile(0, x, row);
+        /* Over the pit it lies on the water, and goes down and up with it
+         * (the user's raft, 2026-12-30: gone while the water moved). */
+        const bool raft =
+            in && (word & TILE_NUMBER) && word == s_water.before[at] &&
+            row < (int)town->tiles_high &&
+            word != town->tile_upper[(size_t)row * town->tiles_wide +
+                                     (size_t)x] &&
+            OverPit(town, x, y);
+        s_water.full[at] =
+            in && (raft || word != s_water.before[at]) ? word : 0u;
         s_field_upper[at] =
             in ? town->tile_upper[(size_t)y * town->tiles_wide + (size_t)x]
                : s_water.calm[at];
@@ -1329,6 +1354,43 @@ static void StageReach(const Ppu *ppu) {
             s_reach_shown[s_reach_shown_count++] = reach->entry[n];
 }
 
+/* Where the map stood in its last picture. */
+static unsigned s_map_scroll[2];
+
+/* On its way into a battle the game puts its sprites into the map's layers,
+ * lets every line of those wave and fades them out (user, 2026-12-30: "bij
+ * transitie van map naar combat zie ik in de animatie heel kort de
+ * 2D-wereld"). The last picture of the map stays, and waves and fades as
+ * the game's does. */
+static bool HoldForBattle(const Ppu *ppu, uint32_t serial) {
+    enum { STILL = 8 };          /* pictures before it begins to wave */
+    static unsigned still;
+    if (!s_valid || s_frame.kind != LUFIA2_HD2D_MAP ||
+        s_frame.serial + 1u != serial || PPU_forcedBlank(ppu) ||
+        s_field_shown.generation != Lufia2MapLoadGeneration() ||
+        ppu->vScroll[0] != s_map_scroll[1] ||
+        ppu->vScroll[1] != s_map_scroll[1])
+        return false;
+    /* First without its sprites, in their mode; then in Mode 2. */
+    if (!s_frame.waved)
+        still = 0;
+    if (PPU_mode(ppu) != 2 &&
+        (PPU_mode(ppu) != 1 || (ppu->screenEnabled[0] & 0x10u) ||
+         (ppu->screenEnabled[0] & 3u) != 3u || still++ >= STILL))
+        return false;
+    for (unsigned y = 0; y < LUFIA2_HD2D_HEIGHT; y++) {
+        const Ppu *line = (const Ppu *)(const void *)Lufia2LineRegisters(y);
+        if (!line)
+            line = ppu;
+        s_frame.wave[y] =
+            (int16_t)((int)((line->hScroll[0] - s_map_scroll[0] + 512u) & 1023u) - 512);
+    }
+    s_frame.waved = true;
+    s_frame.serial = serial;
+    s_frame.brightness = (uint8_t)PPU_brightness(ppu);
+    return true;
+}
+
 void Lufia2Hd2dEndFrame(Ppu *ppu, const uint8_t *wram, const uint8_t *flat,
                        uint32_t serial) {
     /* From the moment a door is touched this is the next map's number: its
@@ -1349,6 +1411,8 @@ void Lufia2Hd2dEndFrame(Ppu *ppu, const uint8_t *wram, const uint8_t *flat,
         s_frame_reach = s_reach;
         s_reach_done = false;
     }
+    if (!s_armed && ppu && HoldForBattle(ppu, serial))
+        return;
     if (!s_armed || !ppu || !flat) {
         s_armed = false;
         s_valid = false;
@@ -1357,6 +1421,7 @@ void Lufia2Hd2dEndFrame(Ppu *ppu, const uint8_t *wram, const uint8_t *flat,
         return;
     }
     s_armed = false;
+    s_frame.waved = false;
     PpuClearOverlayCaptures(ppu);
     PpuClearOverlayBindings(ppu);
     memset(&s_frame.plane, 0, sizeof s_frame.plane);
@@ -1411,6 +1476,8 @@ void Lufia2Hd2dEndFrame(Ppu *ppu, const uint8_t *wram, const uint8_t *flat,
     memcpy(s_flat, flat, (size_t)s_frame.width * s_frame.height * 4u);
     s_frame.flat = s_flat;
     s_frame.serial = serial;
+    s_map_scroll[0] = ppu->hScroll[0];
+    s_map_scroll[1] = ppu->vScroll[0];
     s_frame.brightness =
         PPU_forcedBlank(ppu) ? 0u : (uint8_t)PPU_brightness(ppu);
 

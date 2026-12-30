@@ -761,7 +761,9 @@ static int DrawApart(const Lufia2Hd2dFrame *frame, Lufia2Hd2dScene *scene) {
                 thing->y1 < body->y0 - CARRY_LAG ||
                 thing->y1 > (body->y0 + body->y1) / 2)
                 continue;
-            thing->foot = (int16_t)(body->foot + 1);
+            /* Later in OAM than the body: the game draws it behind them (the
+             * Ruby Apple on the floor beyond Maxim's head, map 2A). */
+            thing->foot = (int16_t)(body->foot + (j < i ? -1 : 1));
             break;
         }
     }
@@ -2264,6 +2266,131 @@ static void FindPushedPillar(const Lufia2Hd2dFrame *frame,
     }
 }
 
+/* A slab that lies in the floor and is pushed along it (0C's glass triangle)
+ * is a sprite too while it moves: standing up like one it came over the head
+ * of who pushed it north (user, 2026-12-30: "Vooral beneden naar boven is
+ * lelijk"). It is told by the picture of the map where it was a moment ago,
+ * if the scene has those tiles lie flat somewhere. */
+enum { SLAB = 16, BY_TILES = 12 };
+static struct {
+    bool known;
+    int map_id, tx, ty;          /* map tile of the corner */
+    uint16_t lower[BY_TILES][BY_TILES], upper[BY_TILES][BY_TILES];
+    uint8_t pixel[BY_TILES * 8][BY_TILES * 8][3];
+} s_by;                          /* round the hero, a picture ago */
+static uint8_t s_slab[SLAB][SLAB][3];
+static int s_slab_map = -1;
+
+static void KeepBy(const Lufia2Hd2dField *field) {
+    const int x0 = (field->origin_x + field->map_x) / 8;
+    const int y0 = (field->origin_y + field->map_y) / 8;
+    s_by.known = false;
+    s_by.map_id = field->map_id;
+    s_by.tx = (field->party_x / 16) * 2 - BY_TILES / 2 + 1;
+    s_by.ty = (field->party_y / 16) * 2 - BY_TILES / 2 + 1;
+    s_by.tx &= ~1;
+    s_by.ty &= ~1;
+    if (s_by.tx < x0 || s_by.ty < y0 ||
+        s_by.tx + BY_TILES > x0 + (int)field->tiles_wide ||
+        s_by.ty + BY_TILES > y0 + (int)field->tiles_high)
+        return;
+    const size_t pitch = (size_t)field->tiles_wide * 8u;
+    for (int y = 0; y < BY_TILES; y++)
+        for (int x = 0; x < BY_TILES; x++) {
+            const size_t at = (size_t)(s_by.ty - y0 + y) * field->tiles_wide +
+                              (size_t)(s_by.tx - x0 + x);
+            s_by.lower[y][x] = field->lower[at];
+            s_by.upper[y][x] = field->upper[at];
+        }
+    for (int y = 0; y < BY_TILES * 8; y++)
+        for (int x = 0; x < BY_TILES * 8; x++) {
+            const size_t at = ((size_t)((s_by.ty - y0) * 8 + y) * pitch +
+                               (size_t)((s_by.tx - x0) * 8 + x)) * 4u;
+            memcpy(s_by.pixel[y][x],
+                   s_upper[at + 3u] ? s_upper + at : s_lower + at, 3);
+        }
+    s_by.known = true;
+}
+
+/* Whether the scene has the four tiles at `y`, `x` of what was kept lie flat
+ * somewhere. */
+static bool LiesFlat(const Lufia2Hd2dTown *town, int y, int x) {
+    const bool top = (s_by.upper[y][x] & 0x03ffu) != 0;
+    const uint16_t (*was)[BY_TILES] = top ? (const uint16_t (*)[BY_TILES])s_by.upper
+                                          : (const uint16_t (*)[BY_TILES])s_by.lower;
+    const uint16_t *built = top ? town->tile_upper : town->tile_lower;
+    for (size_t ty = 0; ty + 1u < town->tiles_high; ty += 2u)
+        for (size_t tx = 0; tx + 1u < town->tiles_wide; tx += 2u) {
+            bool same = true;
+            for (size_t i = 0; same && i < 4u; i++) {
+                const size_t t = (ty + i / 2u) * town->tiles_wide + tx + i % 2u;
+                same = built[t] == was[y + (int)(i / 2u)][x + (int)(i % 2u)] &&
+                       !(town->tile_drawn[t] & 0x0eu);
+            }
+            if (same)
+                return true;
+        }
+    return false;
+}
+
+static bool LooksLike(const Lufia2Hd2dFrame *frame,
+                      const Lufia2Hd2dActor *actor, const uint8_t *was,
+                      size_t pitch) {
+    const int x0 = (actor->x0 + actor->x1 - SLAB) / 2;
+    const int y0 = actor->y1 - SLAB;
+    unsigned same = 0, all = 0;
+    for (int y = actor->y0; y < actor->y1; y++)
+        for (int x = actor->x0; x < actor->x1; x++) {
+            const uint8_t *is =
+                ActorAt(x + actor->picture_dx, y + actor->picture_dy);
+            const uint8_t *old =
+                was + (size_t)(y - y0) * pitch + (size_t)(x - x0) * 3u;
+            bool near = is[3] != 0;
+            all++;
+            for (int c = 0; near && c < 3; c++)
+                near = abs(is[c] - old[c] * frame->brightness / 15) <= 24;
+            same += near;
+        }
+    return same * 5u >= all * 4u;
+}
+
+static void FindPushedSlab(const Lufia2Hd2dFrame *frame,
+                           Lufia2Hd2dScene *scene,
+                           const Lufia2Hd2dTown *town) {
+    const Lufia2Hd2dField *field = &frame->field;
+    if (!frame->brightness || !town->tile_drawn || !town->tile_upper)
+        return;
+    for (unsigned i = 0; i < scene->actor_count; i++) {
+        Lufia2Hd2dActor *actor = &scene->actor[i];
+        if (!actor->loose || actor->x1 - actor->x0 < SLAB - 1 ||
+            actor->x1 - actor->x0 > SLAB || actor->y1 - actor->y0 < SLAB - 1 ||
+            actor->y1 - actor->y0 > SLAB)
+            continue;
+        if (s_slab_map == field->map_id)
+            actor->lies = LooksLike(frame, actor, s_slab[0][0], SLAB * 3u);
+        if (actor->lies || !s_by.known || s_by.map_id != field->map_id)
+            continue;
+        const int cx = (field->map_x + (actor->x0 + actor->x1) / 2) / 8;
+        const int cy = (field->map_y + actor->y1 - SLAB / 2) / 8;
+        for (int y = (cy & ~1) - 2; y <= (cy & ~1) + 2 && !actor->lies; y += 2)
+            for (int x = (cx & ~1) - 2; x <= (cx & ~1) + 2; x += 2) {
+                const int bx = x - s_by.tx, by = y - s_by.ty;
+                if (bx < 0 || by < 0 || bx + 2 > BY_TILES ||
+                    by + 2 > BY_TILES ||
+                    !LooksLike(frame, actor, s_by.pixel[by * 8][bx * 8],
+                               BY_TILES * 8u * 3u) ||
+                    !LiesFlat(town, by, bx))
+                    continue;
+                for (int row = 0; row < SLAB; row++)
+                    memcpy(s_slab[row], s_by.pixel[by * 8 + row][bx * 8],
+                           sizeof s_slab[row]);
+                s_slab_map = field->map_id;
+                actor->lies = true;
+                break;
+            }
+    }
+}
+
 /* Each of them stands as an actor does, its pixels in the strip below the
  * picture from column `strip_x` on, at the brightness sprites have. */
 static void StandUprights(const Lufia2Hd2dFrame *frame,
@@ -2636,6 +2763,8 @@ static void BuildField(const Lufia2Hd2dFrame *frame, Lufia2Hd2dScene *scene) {
         const int free_x = DrawApart(frame, scene);
         StandUprights(frame, scene, free_x);
         FindPushedPillar(frame, scene);
+        FindPushedSlab(frame, scene, Lufia2Hd2dTownFor(field->map_id));
+        KeepBy(field);
         HideUnder(frame, scene, Lufia2Hd2dTownFor(field->map_id));
     }
 }
@@ -2655,6 +2784,7 @@ void Lufia2Hd2dBuildScene(const Lufia2Hd2dFrame *frame,
     scene->background_id = frame->background_id;
     scene->brightness = (float)frame->brightness / 15.0f;
     scene->serial = frame->serial;
+    scene->wave = frame->waved ? frame->wave : NULL;
 
     const uint32_t *bg1 = frame->layer[LUFIA2_HD2D_BG1];
     const uint32_t *bg2 = frame->layer[LUFIA2_HD2D_BG2];

@@ -203,6 +203,10 @@ typedef struct Lufia2Hd2dFrame {
     uint32_t serial;         /* guest frame this picture belongs to */
     uint8_t background_id;
     uint8_t brightness;      /* 0..15 */
+    /* The game bends the picture on its way into a battle: per line how many
+     * pixels further right its picture comes from. */
+    bool waved;
+    int16_t wave[LUFIA2_HD2D_HEIGHT];
     uint32_t backdrop;       /* ARGB of CGRAM entry 0 at this brightness */
 
     Lufia2Hd2dLine lines[LUFIA2_HD2D_HEIGHT];
@@ -276,6 +280,7 @@ typedef struct Lufia2Hd2dActor {
     int16_t place;               /* with an owner: the row its place ends on */
     uint8_t pillar;              /* a pillar one pushes, given its depth: 1
                                     with a round shaft, 2 square all over */
+    bool lies;                   /* a slab in the floor, pushed along it */
 } Lufia2Hd2dActor;
 
 /* One tile of one layer of a field that stands: part of an object drawn for
@@ -479,6 +484,7 @@ typedef struct Lufia2Hd2dScene {
 
     uint8_t background_id;
     float brightness;            /* 0..1 */
+    const int16_t *wave;         /* per line, NULL: straight (frame) */
     uint32_t serial;
 
     /* World map only; borrowed from the frame. */

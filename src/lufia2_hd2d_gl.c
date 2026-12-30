@@ -630,6 +630,9 @@ static const char kFinalFragment[] =
                                     1 when dust shows only where it is lit */
     "uniform vec3 u_ray;\n"
     "uniform vec3 u_mote;\n"
+    "uniform float u_wave[224];\n" /* per line, pixels to the right */
+    "uniform int u_waved;\n"
+    "uniform float u_face_lit;\n"  /* a held interface fades too */
     "out vec4 o_colour;\n"
     "float hash(vec2 p) {\n"
     "  vec3 q = fract(vec3(p.xyx) * 0.1031);\n"
@@ -683,6 +686,17 @@ static const char kFinalFragment[] =
     "  vec2 unit = (gl_FragCoord.xy - u_view.xy) * u_view.zw;\n"
     "  vec2 s = vec2(unit.x * u_pic.x, (1.0 - unit.y) * u_pic.y);\n"
     "  vec2 footprint = fwidth(s);\n"
+    "  if (u_waved != 0) {\n"
+    "    float row = clamp(s.y - 0.5, 0.0, 222.99);\n"
+    "    float over = mix(u_wave[int(row)], u_wave[int(row) + 1],\n"
+    "                     fract(row));\n"
+    "    s.x += over;\n"
+    "    uv.x += over / (u_pic.x * u_view.z) * u_texel.x;\n"
+    "    if (uv.x < 0.0 || uv.x > 1.0) {\n"
+    "      o_colour = vec4(0.0, 0.0, 0.0, 1.0);\n"
+    "      return;\n"
+    "    }\n"
+    "  }\n"
     "  vec3 colour = textureLod(u_scene, uv, 0.0).rgb;\n"
     "  colour += texture(u_bloom, uv).rgb * 0.36;\n"
     "  float lit = u_air.z * u_air.z;\n"
@@ -707,6 +721,7 @@ static const char kFinalFragment[] =
     "  vec2 at = s - u_face;\n"
     "  if (clamp(at, vec2(0.0), u_pic.xy) == at) {\n"
     "    vec4 face = sharp(u_interface, at, footprint);\n"
+    "    face.rgb *= u_face_lit;\n"
     /* A translucent panel reads as glass: what lies under it is out of
      * focus. */
     "    float glass = smoothstep(0.25, 0.45, face.a) *\n"
@@ -2386,6 +2401,35 @@ static float PoolLight(const Stage *stage, float x, float z) {
     return 0.62f + 0.78f / (1.0f + 1.5f * (dx * dx + dz * dz));
 }
 
+/* The room is staged by who stands in it: nearest and farthest foot, the
+ * middle of the light. A fighter that is hit or falls blinks, there one
+ * picture and gone the next, and the whole room would blink along in focus,
+ * light and lens (user, 2026-12-30: "flitst het hele scherm als ik bv. een
+ * vijand dood"). So the fullest cast of the last half second counts, and what
+ * changes for good comes over gradually. */
+static void SettleStage(const Lufia2Hd2dScene *scene,
+                        const Lufia2Hd2dView *view, unsigned standing,
+                        float cast[4]) {
+    enum { WAIT = 30 };
+    static float target[4], now[4];
+    static unsigned most, background;
+    static uint32_t full, seen;
+    const uint32_t frames = scene->serial - seen;
+    const bool anew = frames > WAIT || background != scene->background_id ||
+                      view->intro < 1.0f;
+    if (anew || standing >= most || scene->serial - full > WAIT) {
+        memcpy(target, cast, sizeof target);
+        most = standing;
+        full = scene->serial;
+    }
+    const float step = anew ? 1.0f : 1.0f - powf(0.88f, (float)frames);
+    for (int i = 0; i < 4; i++)
+        cast[i] = now[i] = anew ? target[i]
+                                : now[i] + (target[i] - now[i]) * step;
+    seen = scene->serial;
+    background = scene->background_id;
+}
+
 static void BuildStage(const Lufia2Hd2dScene *scene,
                        const Lufia2Hd2dView *view, Stage *stage) {
     stage->look = LookFor(scene->background_id);
@@ -2415,10 +2459,15 @@ static void BuildStage(const Lufia2Hd2dScene *scene,
         sum_z = RowDepth(stage, 136.0f);
         standing = 1;
     }
+    float cast[4] = {near_row, far_row, sum_x / (float)standing,
+                     sum_z / (float)standing};
+    SettleStage(scene, view, standing, cast);
+    near_row = cast[0];
+    far_row = cast[1];
     stage->focus_row = (near_row + far_row) * 0.5f;
     stage->focus_half = (near_row - far_row) * 0.5f + 14.0f;
-    stage->light_x = sum_x / (float)standing;
-    stage->light_z = sum_z / (float)standing;
+    stage->light_x = cast[2];
+    stage->light_z = cast[3];
     stage->light_radius = 1.25f * 128.0f * stage->light_z / kFocal;
 
     /* The camera arrives from behind and above, then only breathes. Its
@@ -5349,6 +5398,15 @@ static float TownLooseLift(const Lufia2Hd2dTown *town, float west, float east,
     return front < 0 ? 0.0f : (float)front * 8.0f - map_row + 0.5f;
 }
 
+/* Floor over a door, the edge of a pit it stands in: the game turned it to
+ * be drawn over sprites as the door opened. */
+static bool TownFloorCovers(const Lufia2Hd2dTown *town, size_t t) {
+    const uint32_t shown = s_gl.town_shown[t];
+    return !(town->tile_drawn[t] & 0x0eu) && TownTileChanged(town, t) &&
+           (((shown >> 16 & 0x2000u) && (shown >> 16 & 0x03ffu)) ||
+            ((shown & 0x2000u) && (shown & 0x03ffu)));
+}
+
 /* The row above which the map is drawn over whoever stands in a door that
  * opened (its lintel, the wall over it), or -1 where the game draws them
  * over the wall. `*past`: their feet are past the opening, behind the wall
@@ -5368,8 +5426,11 @@ static float TownLintel(const Lufia2Hd2dTown *town, float map_x,
     bool opened = false;
     for (; y < (int)town->tiles_high && below <= UNDER; y++, below++) {
         const size_t t = (size_t)y * town->tiles_wide + (size_t)tx;
-        if (!(town->tile_drawn[t] & 0x0eu) ||
-            Lufia2Hd2dTownFloods(town, tx, y))
+        if (Lufia2Hd2dTownFloods(town, tx, y))
+            break;
+        if (TownFloorCovers(town, t))
+            continue;
+        if (!(town->tile_drawn[t] & 0x0eu))
             break;
         if (TownTileChanged(town, t)) {
             opened = true;
@@ -5387,14 +5448,30 @@ static float TownLintel(const Lufia2Hd2dTown *town, float map_x,
     }
     while (y > 0) {
         const size_t t = (size_t)(y - 1) * town->tiles_wide + (size_t)tx;
-        if (!TownTileChanged(town, t)) {
-            if (!((town->tile_upper[t] | town->tile_lower[t]) & 0x2000u))
+        const bool edge = TownFloorCovers(town, t);
+        if (!TownTileChanged(town, t) || edge) {
+            /* The hole's own top tiles may cover a sprite too: rows of the
+             * wall drawn anew with it, then the ragged edge of the hole,
+             * most of it stone. */
+            const int hole = y;
+            float ragged = 0.0f;
+            for (; y <= ty; y++) {
+                const uint32_t top =
+                    s_gl.town_shown[(size_t)y * town->tiles_wide + (size_t)tx];
+                if ((top >> 16 & 0x2000u) && (top >> 16 & 0x03ffu)) {
+                    ragged = 0.0f;
+                    continue;
+                }
+                if (ragged > 0.0f || !(top & 0x2000u) || !(top & 0x03ffu))
+                    break;
+                ragged = 5.0f;
+            }
+            if (ragged > 0.0f)
+                y--;
+            if (y == hole && !(ragged > 0.0f) && !edge &&
+                !((town->tile_upper[t] | town->tile_lower[t]) & 0x2000u))
                 return -1.0f;
-            /* The hole's own top tile may cover a sprite too: its ragged
-             * edge, most of it stone. */
-            const uint32_t top = s_gl.town_shown[t + town->tiles_wide];
-            const bool edge = (top & 0x2000u) && (top & 0x03ffu);
-            return (float)y * 8.0f + (edge ? 5.0f : 0.0f);
+            return (float)y * 8.0f + ragged;
         }
         /* The ground behind changed too: a wall that opened from top to
          * bottom, nothing over it. */
@@ -5668,7 +5745,7 @@ static float TownPartyHole(const Lufia2Hd2dTown *town, const Lufia2Hd2dScene *sc
                       scene->serial - seen > 30u;
     if (anew || memcmp(was, feet, sizeof was)) {
         static const float game[3] = {0.0f, 1.0f, 1.0f};
-        static unsigned near[4096];
+        static unsigned near[32768];
         const unsigned most =
             TownNear(town, feet, low, near, sizeof near / sizeof near[0]);
         int count = 0;
@@ -5691,9 +5768,23 @@ static float TownPartyHole(const Lufia2Hd2dTown *town, const Lufia2Hd2dScene *sc
     bool past;
     const bool in_door =
         TownLintel(town, feet[0], feet[2] - feet[1], &past) >= 0.0f || past;
+    /* Straight on from one room to the next, a few steps under the black
+     * between them, the game shows nothing: it opens for who turns aside in
+     * there, goes on or stays (user, 2026-12-30: "Maxim die deels door
+     * plafond clipt"). */
+    static float free_at[2];
+    static uint32_t since;
+    if (!hidden || anew) {
+        free_at[0] = feet[0];
+        free_at[1] = feet[2];
+        since = scene->serial;
+    }
+    const bool passing = fabsf(feet[0] - free_at[0]) < 3.0f &&
+                         fabsf(feet[2] - free_at[1]) < 64.0f &&
+                         scene->serial - since < 60u;
     const uint32_t frames = scene->serial - seen;
     const float step = anew ? 1.0f : fminf((float)frames, 8.0f) / 8.0f;
-    open += hidden && !in_door ? step : -step;
+    open += hidden && !in_door && !passing ? step : -step;
     open = fminf(fmaxf(open, 0.0f), 1.0f);
     seen = scene->serial;
     map_id = town->map_id;
@@ -6332,6 +6423,17 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
             const bool aloft =
                 !plain && TownFalls(town, actor, scene->serial, pivot, south,
                                     &stand, &floor_y, &floor_z);
+            /* A slab goes along the floor, and lies in it. */
+            if (actor->lies && !plain) {
+                const float high =
+                    TownStandLift(town, pivot, south + y1);
+                for (int c = 0; c < 4; c++) {
+                    corner[c][1] = high + 0.2f;
+                    corner[c][2] = south + rows[c >> 1] + high;
+                }
+                out = PutQuad(out, corner, a, clip);
+                continue;
+            }
             /* Past a door, behind the wall over it: nothing of it shows. */
             bool past = false;
             const float lintel =
@@ -6347,6 +6449,13 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
              * goes down. */
             if (!aloft) {
                 stand = TownStandLift(town, pivot, south + foot);
+                /* In a door, on the floor before it: the wall over a pit is
+                 * no ladder there. */
+                if (lintel >= 0.0f && stand < 0.0f)
+                    stand = TownStandLift(
+                        town, pivot,
+                        south + foot +
+                            TownDoorLift(town, pivot, south + foot) + 1.0f);
                 floor_y = stand;
                 floor_z = south + foot + stand;
             }
@@ -6767,6 +6876,15 @@ bool Lufia2Hd2dGlRender(const Lufia2Hd2dScene *scene,
           finish.dust_where_lit ? 1.0f : 0.0f);
     Set3f(&s_gl.final, "u_ray", finish.air->ray);
     Set3f(&s_gl.final, "u_mote", finish.air->mote);
+    Set1i(&s_gl.final, "u_waved", scene->wave != NULL);
+    Set1f(&s_gl.final, "u_face_lit", scene->wave ? scene->brightness : 1.0f);
+    if (scene->wave) {
+        float wave[LUFIA2_HD2D_HEIGHT];
+        for (unsigned y = 0; y < LUFIA2_HD2D_HEIGHT; y++)
+            wave[y] = (float)scene->wave[y];
+        glUniform1fv(Uniform(&s_gl.final, "u_wave"), LUFIA2_HD2D_HEIGHT,
+                     wave);
+    }
     Fullscreen(&s_gl.output);
 
     glActiveTexture(GL_TEXTURE0);
