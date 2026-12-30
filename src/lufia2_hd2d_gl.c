@@ -6483,8 +6483,13 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
                                     &stand, &floor_y, &floor_z);
             /* A slab goes along the floor, and lies in it. */
             if (actor->lies && !plain) {
+                /* A chain thrown over a pit stays up at its edges. */
                 const float high =
-                    TownStandLift(town, pivot, south + y1);
+                    y1 - y0 < 24.0f
+                        ? TownStandLift(town, pivot, south + y1)
+                        : fmaxf(fmaxf(TownStandLift(town, pivot, south + y0),
+                                      TownStandLift(town, pivot, south + y1)),
+                                0.0f);
                 for (int c = 0; c < 4; c++) {
                     corner[c][1] = high + 0.2f;
                     corner[c][2] = south + rows[c >> 1] + high;

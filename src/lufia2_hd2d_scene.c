@@ -618,6 +618,30 @@ static void BuildActors(const Lufia2Hd2dFrame *frame,
     }
 }
 
+/* The hookshot's chain and claw, thrown up or down the picture: one long
+ * narrow thing in line with who throws it. It runs along the ground; stood
+ * up as something held it reached past the stake it takes hold of (map 41). */
+static bool IsChain(const Lufia2Hd2dFrame *frame,
+                    const Lufia2Hd2dScene *scene,
+                    const Lufia2Hd2dActor *thing) {
+    enum { CHAIN_LONG = 32, CHAIN_WIDE = 18, CHAIN_REACH = 16 };
+    const int high = thing->y1 - thing->y0, wide = thing->x1 - thing->x0;
+    if (frame->kind != LUFIA2_HD2D_MAP || !thing->loose ||
+        high < CHAIN_LONG || wide > CHAIN_WIDE)
+        return false;
+    for (unsigned j = 0; j < scene->actor_count; j++) {
+        const Lufia2Hd2dActor *body = &scene->actor[j];
+        if (!body->loose && body->kind == LUFIA2_HD2D_ACTOR_HERO &&
+            abs(body->x0 + body->x1 - thing->x0 - thing->x1) <= 8 &&
+            ((thing->y0 < body->y0 && thing->y1 >= body->y0 - CHAIN_REACH &&
+              thing->y1 < body->y1) ||
+             (thing->y1 > body->y1 && thing->y0 <= body->y1 + CHAIN_REACH &&
+              thing->y0 > body->y0)))
+            return true;
+    }
+    return false;
+}
+
 /* A billboard cut from the actor picture takes along whatever else is
  * drawn inside its box, and lacks what of it another actor covers there:
  * seen by a camera that is not the game's, pieces of one stand on the
@@ -735,6 +759,11 @@ static int DrawApart(const Lufia2Hd2dFrame *frame, Lufia2Hd2dScene *scene) {
                     before = body->foot + 1;
             }
             thing->foot = (int16_t)before;
+            continue;
+        }
+        if (IsChain(frame, scene, thing)) {
+            thing->foot = thing->y1;
+            thing->lies = true;
             continue;
         }
         if (thing->foot <= thing->y1 + CARRIED_ABOVE_FEET) {
