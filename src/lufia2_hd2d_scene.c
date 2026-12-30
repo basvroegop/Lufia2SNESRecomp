@@ -360,6 +360,7 @@ static void AddActor(Lufia2Hd2dScene *scene, Lufia2Hd2dActorKind kind,
     actor->picture_dx = actor->picture_dy = 0;
     actor->owner = 0;
     actor->loose = false;
+    actor->jumps = false;
 }
 
 static unsigned Root(uint8_t *parent, unsigned i) {
@@ -525,6 +526,9 @@ static void BuildActors(const Lufia2Hd2dFrame *frame,
             s_actor_loose[added] = loose;
             scene->actor[added].owner = s_actor_owner[added];
             scene->actor[added].loose = loose;
+            scene->actor[added].jumps =
+                owner > 0 && owner <= LUFIA2_HD2D_JUMP_SLOTS &&
+                frame->actor_jumps[owner - 1];
         }
     }
 

@@ -43,6 +43,7 @@
 #include "launcher_cache.h"
 #include "common_rtl.h"
 #include "common_cpu_infra.h"
+#include "audio_trace.h"
 #include "snes/snes.h"
 #include "snes/ppu.h"
 #include "snes/ws_shadow.h"
@@ -78,6 +79,7 @@
 #include "lufia2_hd2d.h"
 #include "lufia2_hd2d_objects.h"
 #include "lufia2_hd2d_present.h"
+#include "lufia2_hd2d_town.h"
 #include "lufia2_battle_effects.h"
 #include "lufia2_map_load.h"
 #include "lufia2_equip_names.h"
@@ -3487,6 +3489,7 @@ static void ShutdownDesktop(void) {
 
     snesrecomp_presenter_destroy(s_presenter);
     s_presenter = NULL;
+    Lufia2Hd2dTownShutdown();
 
     LufiaDesktopDestroyAudioMutex();
     SDL_Quit();
@@ -3685,9 +3688,14 @@ int main(int argc, char **argv) {
      * unless LUFIA2_DEV_SHOW asks otherwise, out of the user's way. */
     if (Lufia2DevScriptInit()) {
         const char *show = getenv("LUFIA2_DEV_SHOW");
-        s_turbo = true;
+        /* LUFIA2_DEV_PACED: at the game's own pace and with its sound, to
+         * hear, or have measured, whether a hitch lets the sound run dry. */
+        const char *paced = getenv("LUFIA2_DEV_PACED");
+        if (!paced || !*paced || *paced == '0') {
+            s_turbo = true;
+            g_config.enable_audio = 0;
+        }
         s_vsync_enabled = false;
-        g_config.enable_audio = 0;
         s_dev_hidden = !(show && *show && *show != '0');
         if (s_dev_hidden)
             SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN, "0");
@@ -3809,6 +3817,7 @@ int main(int argc, char **argv) {
             snesrecomp_present_timeline_step(
                 &s_present_timeline, snesrecomp_now_us(), &step);
 
+        const uint64_t perf_frame = Lufia2Hd2dPerfNow();
         if (step.run_guest) {
             const uint32_t raw_input =
                 ReadKeyboardInput() | ReadGamepadInput();
@@ -3819,7 +3828,9 @@ int main(int argc, char **argv) {
             Lufia2DevScriptPoke(frame_counter, g_ram, sizeof g_ram);
             L2CaptureFrameBegin(input);
             MovieBeforeFrame(input);
+            const uint64_t perf_guest = Lufia2Hd2dPerfNow();
             RtlRunFrame(input);
+            Lufia2Hd2dPerfAdd(LUFIA2_HD2D_PERF_GUEST, perf_guest);
             MovieAfterFrame();
             if (timeline_paced)
                 CreditGuestFramePeriods(RtlLastFramePeriods());
@@ -3846,7 +3857,9 @@ int main(int argc, char **argv) {
             PpuBeginDrawing(
                 g_ppu, s_pixels, (size_t)s_frame_width * 4, ppu_flags);
             Lufia2DrawPpuFrame();
+            const uint64_t perf_capture = Lufia2Hd2dPerfNow();
             Lufia2Hd2dEndFrame(g_ppu, g_ram, s_pixels, frame_counter);
+            Lufia2Hd2dPerfAdd(LUFIA2_HD2D_PERF_CAPTURE, perf_capture);
             Lufia2BattleUiFinish(s_pixels, (size_t)s_frame_width * 4);
             Lufia2InterpNoteFrame(ppu_flags);
             Lufia2EndMapRenderOverlay(g_ppu);
@@ -3909,13 +3922,25 @@ int main(int argc, char **argv) {
             if (!step.carries_guest_frame &&
                     Lufia2InterpRender(step.alpha))
                 ComposeFrom(s_interp_pixels, false, false);
+            const uint64_t perf_present = Lufia2Hd2dPerfNow();
             if (!SubmitFrame(false)) {
                 g_fail = true;
                 break;
             }
+            Lufia2Hd2dPerfAdd(LUFIA2_HD2D_PERF_PRESENT, perf_present);
             if (timeline_paced)
                 snesrecomp_present_timeline_note_present(
                     &s_present_timeline, snesrecomp_now_us());
+        }
+
+        if (step.run_guest) {
+            Lufia2Hd2dPerfAdd(LUFIA2_HD2D_PERF_FRAME, perf_frame);
+            if (Lufia2Hd2dPerfActive()) {
+                AudioTraceStats sound;
+                audio_trace_get_stats(&sound);
+                Lufia2Hd2dPerfFrame(frame_counter - 1u,
+                                    sound.output_missing_frames);
+            }
         }
 
 #ifdef LUFIA2_ENABLE_RUNTIME_LOG

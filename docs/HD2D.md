@@ -447,6 +447,11 @@ upper layer (a house's beam) or on the lower one with the floor (the earthen
 edge of a cave, the stone edge of a tower): the party walks under it, as in
 the towns. Only a way out the party walks out over (marked `walk` in the
 builder's extras) gets neither.
+The black round the rooms is closed: the builder lays a level top at the
+walls' height over it (kind 12), so that no view shows a wall's far side or
+the next room past it. It always covers: where it is black, or its room is
+not shown, the town shader draws it in the backdrop colour. Like the void it
+is left out of the depth passes.
 A wall between two rooms of a house is the back wall of the room in front
 and the front wall of the room behind it, where every other room has a low
 rim. It is marked too (`LUFIA2_HD2D_TOWN_BEHIND`, 32 added to its kind):
@@ -541,8 +546,23 @@ The models hold pictures from the ROM, so none are included here.
   width and height, four u16 each, after `CUT1`). The scene has nothing of
   them; the game finds their tiles wherever the map shows them and draws
   them as upright sprites with a shadow.
+- Someone who jumps moves in the picture only. Off a ledge they go one cell on
+  in the map, a pixel a frame, or across it, and their height is what that
+  place and the picture row leave; so they stay before the ledge, and get
+  smaller only as they fall. `LUFIA2_HD2D_JUMP_SLOTS` are read from WRAM.
 - A dialogue balloon moves along with the speaker: the interface is shifted
   so that the end of the balloon's tail is beside them, within the picture.
+
+### Going from map to map
+
+Scenes are read and prepared on a thread of their own
+(`src/lufia2_hd2d_town.c`). The game sets the number of the next map some
+frames before it shows it; from then on the scene goes to the GPU in slices
+of 6 MB a frame. The last two towns stay there, and depth textures are used
+again. A scene that was not announced in time is loaded on the spot.
+`LUFIA2_HD2D_PERF=<csv>` writes the times of each frame,
+`LUFIA2_HD2D_PERF_FINISH=1` with the GPU's part, and `LUFIA2_DEV_PACED=1`
+keeps a scripted run at the game's own speed, with sound.
 
 ## Development automation
 

@@ -378,6 +378,8 @@ enum {
     WRAM_ACTOR_X = WRAM_PLAYER_X,
     WRAM_ACTOR_Y = WRAM_PLAYER_Y,
     WRAM_ACTOR_STATE = 0x0622,
+    WRAM_ACTOR_JUMP = 0x1dfae,       /* a byte a slot: not 0 in the air */
+    WRAM_ACTOR_JUMP_KIND = 0x1e1ae,  /* and this is not $FF then */
     WRAM_ACTOR_DRAW = 0x1e316,
     WRAM_ACTOR_LOOK = 0x05d2,        /* its sprite, as $83:A9EA keeps it */
     ACTOR_STATE_GONE = 0x04,
@@ -657,6 +659,9 @@ static void DecodeFieldSprites(const Ppu *ppu, const uint8_t *wram,
         bool character;          /* its sprite has a foot shadow drawn in */
     } actor[FIELD_ACTORS];
     unsigned actors = 0;
+    for (unsigned slot = 0; slot < LUFIA2_HD2D_JUMP_SLOTS; slot++)
+        frame->actor_jumps[slot] = wram[WRAM_ACTOR_JUMP + slot] != 0 &&
+                                   wram[WRAM_ACTOR_JUMP_KIND + slot] != 0xff;
     /* With the run's list known, whose entries can be in it is as well. */
     const Reach *listed =
         s_reach_staged && s_reach_staged->listed ? s_reach_staged : NULL;
@@ -1159,6 +1164,10 @@ static void StageReach(const Ppu *ppu) {
 
 void Lufia2Hd2dEndFrame(Ppu *ppu, const uint8_t *wram, const uint8_t *flat,
                        uint32_t serial) {
+    /* From the moment a door is touched this is the next map's number: its
+     * 3D scene is made ready while the game fades out. */
+    if (wram && Lufia2Hd2dEnabled(LUFIA2_HD2D_MAP))
+        Lufia2Hd2dTownAhead(wram[WRAM_MAP_ID]);
     /* The window belongs to the guest frame that has just run. */
     s_frame_window_before = s_frame_window;
     s_frame_window = s_sprite_window;

@@ -2,6 +2,7 @@
 #define LUFIA2_HD2D_TOWN_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 /* A town built in real 3D.
@@ -116,13 +117,39 @@ typedef struct Lufia2Hd2dTown {
     const uint16_t *uprights;
     unsigned upright_count;
     float lo[3], hi[3];          /* bounds of all vertices */
-    /* Changes whenever the scene is (re)loaded. */
+    /* Made when the scene is loaded: the pictures premultiplied (NULL if
+     * there was no room for them); per tile the box, lo then hi, of all the
+     * scene shows of its picture, for what throws shadow (NULL without the
+     * tiles' words); and the pixels that give light. */
+    const uint8_t *ready_texels;
+    const float *tile_box;
+    const struct Lufia2Hd2dTownSeen *seen;
+    /* Changes whenever the scene comes up, (re)loaded or not. */
     uint32_t generation;
+    /* What was loaded: the same for as long as the scene is kept, also
+     * while other maps are shown. Never 0. */
+    uint32_t content;
 } Lufia2Hd2dTown;
 
-/* The 3D scene of a map, or NULL when there is none. Loaded on first use
- * and again when its file changes; valid until the next call. */
+/* `texels` RGBA8 pixels, colour times alpha. */
+void Lufia2Hd2dTownPremultiply(uint8_t *out, const uint8_t *in,
+                               size_t texels);
+
+/* The 3D scene of a map, or NULL when there is none. Loaded on first use,
+ * unless it was asked for ahead or is still held; when its file changes the
+ * scene shown stays until the new one is loaded. Valid until the next call. */
 const Lufia2Hd2dTown *Lufia2Hd2dTownFor(unsigned map_id);
+
+/* Says which map comes next, every frame (the one shown, or 0, for none):
+ * its scene is loaded on a thread of its own while the game still fades the
+ * old one out. Coming is that scene once it is there, else NULL; for the
+ * renderer, which gets it to the GPU a piece a frame. All on the thread
+ * that calls TownFor. */
+void Lufia2Hd2dTownAhead(unsigned map_id);
+const Lufia2Hd2dTown *Lufia2Hd2dTownComing(void);
+
+/* Ends the thread and lets go of every scene. */
+void Lufia2Hd2dTownShutdown(void);
 
 /* Inside a house no sun shines: daylight comes in through the windows
  * drawn in its walls, and a fire that is drawn burning gives a warm light
@@ -157,5 +184,33 @@ unsigned Lufia2Hd2dTownLights(const Lufia2Hd2dTown *town,
                               const uint8_t *hidden, unsigned cells_wide,
                               unsigned cells_high, Lufia2Hd2dTownLight *out,
                               unsigned max);
+
+/* Where the time of a frame goes, for hunting hitches: inactive unless
+ * LUFIA2_HD2D_PERF names a file, which gets a line a frame, milliseconds
+ * by part. With LUFIA2_HD2D_PERF_FINISH set the drawing parts wait for the
+ * GPU, so that its share counts too. */
+typedef enum Lufia2Hd2dPerfPart {
+    LUFIA2_HD2D_PERF_FRAME = 0,  /* guest frame, capture and present */
+    LUFIA2_HD2D_PERF_GUEST,      /* the game's own frame */
+    LUFIA2_HD2D_PERF_CAPTURE,    /* the frame for HD-2D (EndFrame) */
+    LUFIA2_HD2D_PERF_PRESENT,
+    LUFIA2_HD2D_PERF_LOAD,       /* the scene file, on this thread */
+    LUFIA2_HD2D_PERF_TOWN,       /* EnsureTown */
+    LUFIA2_HD2D_PERF_SUN,        /* EnsureSun */
+    LUFIA2_HD2D_PERF_ROOM,       /* EnsureRoom */
+    LUFIA2_HD2D_PERF_LIGHTS,     /* of that, finding the lights */
+    LUFIA2_HD2D_PERF_PATCH,      /* PatchTown */
+    LUFIA2_HD2D_PERF_AHEAD,      /* made ready before it is shown */
+    LUFIA2_HD2D_PERF_PARTS,
+} Lufia2Hd2dPerfPart;
+
+bool Lufia2Hd2dPerfActive(void);
+bool Lufia2Hd2dPerfFinishes(void);
+/* Now, for PerfAdd; 0 while inactive. */
+uint64_t Lufia2Hd2dPerfNow(void);
+void Lufia2Hd2dPerfAdd(Lufia2Hd2dPerfPart part, uint64_t from);
+/* Ends the line of a frame; `silent`, the sound frames the output has gone
+ * without so far. */
+void Lufia2Hd2dPerfFrame(uint32_t frame, uint64_t silent);
 
 #endif

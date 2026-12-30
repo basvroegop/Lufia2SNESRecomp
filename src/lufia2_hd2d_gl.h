@@ -37,6 +37,12 @@ uint8_t *Lufia2Hd2dGlReadDefault(int x, int y, int width, int height);
 /* Plain textured quad, for frames that are not Battle and have no preset. */
 void Lufia2Hd2dGlBlit(uint32_t texture, int x, int y, int width, int height);
 
+/* Before every present: a piece of the 3D town that is to be shown next goes
+ * to the GPU, so that nothing is left to do when it is. The first time it
+ * makes the programs, which takes the driver long once. Leaves the
+ * presenter's own state as it was. */
+void Lufia2Hd2dGlAhead(void);
+
 void Lufia2Hd2dGlShutdown(void);
 const char *Lufia2Hd2dGlError(void);
 

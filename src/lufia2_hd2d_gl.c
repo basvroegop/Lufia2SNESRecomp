@@ -180,6 +180,67 @@ typedef struct Program {
     GLuint id;
 } Program;
 
+/* How far a town is on its way to the GPU: the stages in which it goes
+ * there, a piece a frame when it is known to come (Lufia2Hd2dGlAhead). */
+enum {
+    TOWN_NONE = 0,
+    TOWN_VERTICES,               /* its buffer made, filled up to town_sent */
+    TOWN_ATLAS,                  /* its pictures, the same */
+    TOWN_RESTORE,                /* tiles drawn anew go back as built */
+    TOWN_ABOVE,                  /* the view from above */
+    TOWN_LIGHT,                  /* the sun's map, or room for a key light's */
+    TOWN_WHOLE,
+};
+
+/* What a town, a 3D scene, has on the GPU, and what goes with it. The town
+ * drawn has these as s_gl's own fields; the last ones drawn, and the next,
+ * lie in town_kept, so that going out of a house again costs nothing. */
+#define TOWN_FIELDS \
+    GLuint town_vao, town_vbo, town_atlas, town_shadow, town_height; \
+    /* In a room: the light from the front left (kRoomKey), its depth map \
+     * over the room shown, and whether the sun's fields below hold it. */ \
+    GLuint town_key; \
+    uint32_t town_content;       /* the scene (Lufia2Hd2dTown.content) */ \
+    uint32_t town_used; \
+    int town_stage; \
+    size_t town_sent;            /* bytes, of the stage it is in */ \
+    unsigned town_vertices, town_surface_from; \
+    bool town_has_walk;          /* furniture walked over, drawn on its own */ \
+    /* The scene's shadow-only triangles (the cut-away front walls) lie in \
+     * the buffer after the land beyond; only the key light's map draws \
+     * them. */ \
+    unsigned town_cast_first, town_cast_count; \
+    /* Per tile of the town, the words of what its pictures show (as built, \
+     * or drawn anew by PatchTown), the frame a patch last asked for it, and \
+     * whether it has been drawn anew at all. */ \
+    uint32_t *town_shown, *town_asked; \
+    uint8_t *town_touched; \
+    uint32_t town_patch_frame; \
+    float town_sun[3]; \
+    float town_sun_mvp[16]; \
+    float town_shadow_px[2];     /* a map pixel in the sun's map; bias */ \
+    float town_top_box[3], town_top_y[2]; \
+    /* The sun's direction across, for what turns to face it, and whether \
+     * its depth map holds: only out of doors. */ \
+    float town_right[3]; \
+    bool town_sunny, town_key_sun; \
+    /* Where tiles were drawn anew since the depth maps were made: the box \
+     * (lo, hi) of what shows them. Only that part of the maps is drawn \
+     * again, if the rest holds. */ \
+    bool town_maps_hold; \
+    float town_stale[6]; \
+    bool town_fresh;             /* no frame of it drawn since it came up */
+
+typedef struct TownObjects {
+    TOWN_FIELDS
+} TownObjects;
+
+enum {
+    TOWN_KEPT = 2,
+    /* Bytes to the GPU a frame while a town comes. */
+    TOWN_SLICE = 6 * 1024 * 1024,
+};
+
 static struct {
     bool ready, failed;
     char error[512];
@@ -216,33 +277,19 @@ static struct {
     /* A town in real 3D (lufia2_hd2d_town.h). */
     Program town, town_depth, town_actor, town_cast, town_contact;
     bool town_failed;
-    GLuint town_vao, town_vbo, town_atlas, town_shadow, town_height;
-    uint32_t town_generation;
-    unsigned town_vertices, town_surface_from;
-    bool town_has_walk;          /* furniture walked over, drawn on its own */
-    /* Per tile of the town, the words of what its pictures show (as built,
-     * or drawn anew by PatchTown), and the frame a patch last asked for it. */
-    uint32_t *town_shown, *town_asked;
-    uint32_t town_patch_frame;
-    float town_sun[3];
-    float town_sun_mvp[16];
-    float town_shadow_px[2];     /* a map pixel in the sun's map; bias */
-    float town_top_box[3], town_top_y[2];
+    union {                      /* the town drawn, whole or by field */
+        struct { TOWN_FIELDS };
+        TownObjects town_now;
+    };
+    TownObjects town_kept[TOWN_KEPT];
+    uint32_t town_clock;
+    uint32_t town_generation;    /* of the scene drawn, as it came up */
+    /* Depth maps not in use, large and small (TakeDepth). */
+    GLuint town_spare[2][2];
     /* The sprites' shadows, from the sun, every frame. */
     GLuint town_cast_map, town_cast_fbo;
     float town_cast_mvp[16];
     float town_cast_px[2];       /* a map pixel in it; bias */
-    /* The sun's direction across, for what turns to face it, and whether
-     * its depth map has been made: only out of doors. */
-    float town_right[3];
-    bool town_sunny;
-    /* In a room: the light from the front left (kRoomKey), its depth map
-     * over the room shown, and whether the sun's fields above hold it. The
-     * scene's shadow-only triangles (the cut-away front walls) lie in the
-     * buffer after the land beyond; only this map draws them. */
-    GLuint town_key;
-    bool town_key_sun;
-    unsigned town_cast_first, town_cast_count;
     /* A shadow sampler's stand-in while there is no sun map. */
     GLuint town_no_shadow;
     /* On a map of rooms: the cells hidden, as last uploaded, which the
@@ -266,6 +313,7 @@ static struct {
 
 static void DropTown(void);
 static void DropTownExtras(void);
+static bool EnsureTownPrograms(void);
 
 static void SetError(const char *format, ...) {
     va_list args;
@@ -1819,6 +1867,13 @@ static const char kTownFragment[] =
     "  }\n"
     "  vec2 at;\n"
     "  vec4 c = atlas(v_uv, v_tex, at);\n"
+    /* The rock round a cave's rooms (12): it always covers. Black, or by a
+     * room not shown, it is the backdrop, as the void under a rim. */
+    "  if (kind == 12 && (max(c.r, max(c.g, c.b)) < 0.06 ||\n"
+    "                     hidden_at(floor(at)))) {\n"
+    "    o_colour = vec4(u_backdrop, town_finish(vec3(0.0), v_wp).a);\n"
+    "    return;\n"
+    "  }\n"
     "  if (c.a < 0.5 || hidden_at(floor(at))) discard;\n"
     "  vec3 rgb = c.rgb / c.a;\n"
     /* The drawn water lies under the surface. */
@@ -1869,9 +1924,9 @@ static const char kTownDepthVertex[] =
     "void main(void) {\n"
     "  v_uv = a_uv;\n"
     "  v_tex = a_tex;\n"
-    /* The void under a front rim (11) throws no shadow, stands for
-     * nothing seen from above. */
-    "  if (int(a_kind + 0.5) == 11) {\n"
+    /* The void under a front rim (11) and the rock round a cave's rooms
+     * (12) throw no shadow, stand for nothing seen from above. */
+    "  if (int(a_kind + 0.5) == 11 || int(a_kind + 0.5) == 12) {\n"
     "    gl_Position = vec4(0.0, 0.0, 2.0, 1.0);\n"
     "    return;\n"
     "  }\n"
@@ -2191,6 +2246,7 @@ static bool EnsureReady(void) {
     }
     s_gl.failed = false;
     s_gl.ready = true;
+    EnsureTownPrograms();
     return true;
 }
 
@@ -3898,12 +3954,17 @@ static void SetHide(const Program *p, bool masked) {
                                              masked ? 1.0f : 0.0f});
 }
 
-/* Renders the town into a depth map seen through `mvp`; `masked`, only the
- * rooms shown; `casters`, with what only throws shadow. */
-static GLuint TownDepthMap(const Lufia2Hd2dTown *town, const TownMat *mvp,
-                           int size, bool compare, const float right[3],
-                           bool masked, bool casters) {
-    GLuint texture, framebuffer;
+/* A depth map of this size, one at hand if there is: making one takes the
+ * system longer (it hands out tens of megabytes, cleared) than drawing it. */
+static GLuint TakeDepth(int size, bool compare) {
+    GLuint *spare = s_gl.town_spare[compare ? 1 : 0];
+    for (int i = 0; i < 2; i++)
+        if (spare[i]) {
+            const GLuint texture = spare[i];
+            spare[i] = 0;
+            return texture;
+        }
+    GLuint texture;
     glGenTextures(1, &texture);
     glBindTexture(GL_TEXTURE_2D, texture);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT32F, size, size, 0,
@@ -3917,6 +3978,99 @@ static GLuint TownDepthMap(const Lufia2Hd2dTown *town, const TownMat *mvp,
                         GL_COMPARE_REF_TO_TEXTURE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
     }
+    return texture;
+}
+
+static void GiveDepth(GLuint *texture, bool compare);
+
+/* Two depth maps of each size at hand from the start, for the town drawn
+ * and the one to come, cleared once: the system finds the memory for one
+ * when it is first drawn in, which takes longer than a frame. Only where
+ * there are towns to be shown. */
+static void MakeDepths(void) {
+    const char *scenes = getenv("LUFIA2_HD2D_TOWN3D");
+    if (!scenes || !*scenes)
+        return;
+    GLuint framebuffer, made[4];
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    glDrawBuffer(GL_NONE);
+    glReadBuffer(GL_NONE);
+    glClearDepth(1.0);
+    glDepthMask(GL_TRUE);
+    for (int i = 0; i < 4; i++) {
+        made[i] = TakeDepth(i < 2 ? TOWN_SHADOW_SIZE : TOWN_HEIGHT_SIZE,
+                            i < 2);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
+                               GL_TEXTURE_2D, made[i], 0);
+        glClear(GL_DEPTH_BUFFER_BIT);
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glDeleteFramebuffers(1, &framebuffer);
+    for (int i = 0; i < 4; i++)
+        GiveDepth(&made[i], i < 2);
+}
+
+static void GiveDepth(GLuint *texture, bool compare) {
+    GLuint *spare = s_gl.town_spare[compare ? 1 : 0];
+    if (!*texture)
+        return;
+    int at = 0;
+    while (at < 2 && spare[at])
+        at++;
+    if (at < 2)
+        spare[at] = *texture;
+    else
+        glDeleteTextures(1, texture);
+    *texture = 0;
+}
+
+/* What of a square map of `size` seen through `mvp` the box holds: x, y,
+ * wide, high in its pixels, with a margin; false for nothing. */
+static bool TownScissor(const TownMat *mvp, const float box[6], int size,
+                        GLint out[4]) {
+    if (box[0] > box[3])
+        return false;
+    float lo[2] = {1e9f, 1e9f}, hi[2] = {-1e9f, -1e9f};
+    for (int c = 0; c < 8; c++) {
+        const float p[3] = {box[c & 1 ? 3 : 0], box[c & 2 ? 4 : 1],
+                            box[c & 4 ? 5 : 2]};
+        for (int k = 0; k < 2; k++) {
+            const float value =
+                (mvp->m[k] * p[0] + mvp->m[4 + k] * p[1] +
+                 mvp->m[8 + k] * p[2] + mvp->m[12 + k]) * 0.5f + 0.5f;
+            lo[k] = fminf(lo[k], value);
+            hi[k] = fmaxf(hi[k], value);
+        }
+    }
+    for (int k = 0; k < 2; k++) {
+        int from = (int)floorf(fmaxf(lo[k], 0.0f) * (float)size) - 2;
+        int to = (int)ceilf(fminf(hi[k], 1.0f) * (float)size) + 2;
+        if (from < 0) from = 0;
+        if (to > size) to = size;
+        if (from >= to)
+            return false;
+        out[k] = from;
+        out[2 + k] = to - from;
+    }
+    return true;
+}
+
+/* Renders the town into the depth map `texture` (0: one is taken) seen
+ * through `mvp`; `masked`, only the rooms shown; `casters`, with what only
+ * throws shadow; `stale`, only the part of the map that holds that box. */
+static GLuint TownDepthMap(const Lufia2Hd2dTown *town, const TownMat *mvp,
+                           GLuint texture, int size, bool compare,
+                           const float right[3], bool masked, bool casters,
+                           const float *stale) {
+    GLuint framebuffer;
+    GLint part[4];
+    if (!texture) {
+        texture = TakeDepth(size, compare);
+        stale = NULL;
+    }
+    if (stale && !TownScissor(mvp, stale, size, part))
+        return texture;
     glGenFramebuffers(1, &framebuffer);
     glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D,
@@ -3924,11 +4078,15 @@ static GLuint TownDepthMap(const Lufia2Hd2dTown *town, const TownMat *mvp,
     glDrawBuffer(GL_NONE);
     glReadBuffer(GL_NONE);
     glViewport(0, 0, size, size);
+    if (stale) {
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(part[0], part[1], part[2], part[3]);
+    }
     glClearDepth(1.0);
+    glDepthMask(GL_TRUE);
     glClear(GL_DEPTH_BUFFER_BIT);
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LESS);
-    glDepthMask(GL_TRUE);
     glDisable(GL_CULL_FACE);     /* much of the town is one-sided */
     if (compare) {
         glEnable(GL_POLYGON_OFFSET_FILL);
@@ -3948,6 +4106,7 @@ static GLuint TownDepthMap(const Lufia2Hd2dTown *town, const TownMat *mvp,
     if (casters && s_gl.town_cast_count)
         glDrawArrays(GL_TRIANGLES, (GLint)s_gl.town_cast_first,
                      (GLsizei)s_gl.town_cast_count);
+    glDisable(GL_SCISSOR_TEST);
     glDisable(GL_POLYGON_OFFSET_FILL);
     glDisable(GL_DEPTH_TEST);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -3956,26 +4115,87 @@ static GLuint TownDepthMap(const Lufia2Hd2dTown *town, const TownMat *mvp,
     return texture;
 }
 
-static void DropTown(void) {
+/* No tile drawn anew since the depth maps were made. */
+static void TownNoneStale(void) {
+    for (int k = 0; k < 3; k++) {
+        s_gl.town_stale[k] = 1e9f;
+        s_gl.town_stale[3 + k] = -1e9f;
+    }
+}
+
+/* A tile's pictures changed: the depth maps no longer hold where it shows. */
+static void TownStale(const Lufia2Hd2dTown *town, size_t tile) {
+    if (!town->tile_box) {
+        s_gl.town_maps_hold = false;
+        return;
+    }
+    const float *box = town->tile_box + tile * 6u;
+    for (int k = 0; k < 3; k++) {
+        s_gl.town_stale[k] = fminf(s_gl.town_stale[k], box[k]);
+        s_gl.town_stale[3 + k] = fmaxf(s_gl.town_stale[3 + k], box[3 + k]);
+    }
+}
+
+/* Frees what the town in s_gl's fields has. */
+static void FreeTown(void) {
     if (s_gl.town_vbo) glDeleteBuffers(1, &s_gl.town_vbo);
     if (s_gl.town_vao) glDeleteVertexArrays(1, &s_gl.town_vao);
-    const GLuint textures[4] = {s_gl.town_atlas, s_gl.town_shadow,
-                                s_gl.town_height, s_gl.town_key};
-    for (int i = 0; i < 4; i++)
-        if (textures[i]) glDeleteTextures(1, &textures[i]);
-    s_gl.town_vbo = s_gl.town_vao = 0;
-    s_gl.town_atlas = s_gl.town_shadow = s_gl.town_height = 0;
-    s_gl.town_key = 0;
-    s_gl.town_key_sun = false;
-    s_gl.town_cast_first = s_gl.town_cast_count = 0;
-    s_gl.town_generation = 0;
+    if (s_gl.town_atlas) glDeleteTextures(1, &s_gl.town_atlas);
+    GiveDepth(&s_gl.town_shadow, true);
+    GiveDepth(&s_gl.town_key, true);
+    GiveDepth(&s_gl.town_height, false);
     free(s_gl.town_shown);
     free(s_gl.town_asked);
-    s_gl.town_shown = s_gl.town_asked = NULL;
-    s_gl.town_sunny = false;
-    if (s_gl.town_cast_fbo) glDeleteFramebuffers(1, &s_gl.town_cast_fbo);
-    if (s_gl.town_cast_map) glDeleteTextures(1, &s_gl.town_cast_map);
-    s_gl.town_cast_fbo = s_gl.town_cast_map = 0;
+    free(s_gl.town_touched);
+    memset(&s_gl.town_now, 0, sizeof s_gl.town_now);
+}
+
+/* The town in s_gl's fields is drawn no more: its depth maps go to the
+ * next, and what the game drew anew in it has to go back as built, as it
+ * is when a scene comes up. */
+static void LeaveTown(void) {
+    GiveDepth(&s_gl.town_shadow, true);
+    GiveDepth(&s_gl.town_key, true);
+    GiveDepth(&s_gl.town_height, false);
+    s_gl.town_sunny = s_gl.town_key_sun = s_gl.town_maps_hold = false;
+    if (s_gl.town_stage > TOWN_RESTORE)
+        s_gl.town_stage = TOWN_RESTORE;
+}
+
+/* Changes places between the town in s_gl's fields and one kept. */
+static void SwapTown(TownObjects *kept) {
+    const TownObjects now = s_gl.town_now;
+    s_gl.town_now = *kept;
+    *kept = now;
+}
+
+/* Where the town with this content is kept, or where it is to go: in the
+ * place of the one longest unused. */
+static TownObjects *KeptTown(uint32_t content) {
+    TownObjects *room = &s_gl.town_kept[0];
+    for (int i = 0; i < TOWN_KEPT; i++) {
+        TownObjects *kept = &s_gl.town_kept[i];
+        if (kept->town_content == content)
+            return kept;
+        if (!kept->town_content ||
+            (room->town_content &&
+             (int32_t)(kept->town_used - room->town_used) < 0))
+            room = kept;
+    }
+    SwapTown(room);
+    FreeTown();
+    SwapTown(room);
+    return room;
+}
+
+/* Lets go of every town there is. */
+static void DropTown(void) {
+    FreeTown();
+    for (int i = 0; i < TOWN_KEPT; i++) {
+        SwapTown(&s_gl.town_kept[i]);
+        FreeTown();
+    }
+    s_gl.town_generation = 0;
     /* The rooms' cells stay uploaded; what was made for them goes. */
     s_gl.town_hide_generation = 0;
     s_gl.town_light_count = 0;
@@ -3987,6 +4207,14 @@ static void DropTownExtras(void) {
     if (s_gl.town_no_shadow) glDeleteTextures(1, &s_gl.town_no_shadow);
     s_gl.town_hide = s_gl.town_no_shadow = 0;
     s_gl.town_masked = false;
+    if (s_gl.town_cast_fbo) glDeleteFramebuffers(1, &s_gl.town_cast_fbo);
+    if (s_gl.town_cast_map) glDeleteTextures(1, &s_gl.town_cast_map);
+    s_gl.town_cast_fbo = s_gl.town_cast_map = 0;
+    for (int i = 0; i < 4; i++) {
+        GLuint *spare = &s_gl.town_spare[i >> 1][i & 1];
+        if (*spare) glDeleteTextures(1, spare);
+        *spare = 0;
+    }
 }
 
 /* The sun's fields (direction, its view over all of the town, a pixel and
@@ -4033,37 +4261,37 @@ static void TownLightFrom(const Lufia2Hd2dTown *town, float azimuth,
         right[0] = sun[2] / flat, right[2] = -sun[0] / flat;
 }
 
-/* The programs once, the scene whenever it is (re)loaded: its triangles
- * and land beyond them, its pictures, and the two depth maps, which hold
- * as long as the town stands still. */
-static bool EnsureTown(const Lufia2Hd2dTown *town) {
+/* The programs of a town. Linked with the others, before the first picture:
+ * the driver may take most of a second over them the first time. */
+static bool EnsureTownPrograms(void) {
     if (s_gl.town_failed)
         return false;
-    if (!s_gl.town.id) {
-        if (!Link(&s_gl.town, kTownVertex, kTownFragment, "town") ||
-            !Link(&s_gl.town_depth, kTownDepthVertex, kTownDepthFragment,
-                  "town depth") ||
-            !Link(&s_gl.town_actor, kTownActorVertex, kTownActorFragment,
-                  "town actor") ||
-            !Link(&s_gl.town_cast, kTownActorVertex, kTownCastFragment,
-                  "town cast") ||
-            !Link(&s_gl.town_contact, kTownActorVertex, kTownContactFragment,
-                  "town contact")) {
-            s_gl.town_failed = true;
-            return false;
-        }
-    }
-    if (s_gl.town_generation == town->generation)
+    if (s_gl.town.id)
         return true;
-    DropTown();
+    if (!Link(&s_gl.town, kTownVertex, kTownFragment, "town") ||
+        !Link(&s_gl.town_depth, kTownDepthVertex, kTownDepthFragment,
+              "town depth") ||
+        !Link(&s_gl.town_actor, kTownActorVertex, kTownActorFragment,
+              "town actor") ||
+        !Link(&s_gl.town_cast, kTownActorVertex, kTownCastFragment,
+              "town cast") ||
+        !Link(&s_gl.town_contact, kTownActorVertex, kTownContactFragment,
+              "town contact")) {
+        s_gl.town_failed = true;
+        return false;
+    }
+    return true;
+}
 
+/* A town's buffer, made: its triangles are to come, and behind them go the
+ * land beyond the map and what only throws shadow. */
+static bool StartTown(const Lufia2Hd2dTown *town) {
     const size_t stride = LUFIA2_HD2D_TOWN_FLOATS;
-    const size_t count = (size_t)town->vertices + TOWN_FAR_VERTICES +
-                         (town->casters ? town->cast_count : 0u);
-    float *v = (float *)malloc(count * stride * sizeof(float));
+    const size_t tail = TOWN_FAR_VERTICES +
+                        (town->casters ? town->cast_count : 0u);
+    float *v = (float *)malloc(tail * stride * sizeof(float));
     if (!v)
         return false;
-    memcpy(v, town->v, (size_t)town->vertices * stride * sizeof(float));
     {
         /* Land beyond the map, a little below its ground: a ring round the
          * map, which may itself lie lower in places (a canal). Where the
@@ -4083,7 +4311,7 @@ static bool EnsureTown(const Lufia2Hd2dTown *town) {
             {mw, z0, mw + far, mh},               /* east */
         };
         static const int kOrder[6] = {0, 1, 2, 0, 2, 3};
-        float *out = v + (size_t)town->vertices * stride;
+        float *out = v;
         for (int q = 0; q < 4; q++) {
             const float x0 = strips[q][0], z0 = strips[q][1];
             const float x1 = strips[q][2], z1 = strips[q][3];
@@ -4104,14 +4332,17 @@ static bool EnsureTown(const Lufia2Hd2dTown *town) {
     s_gl.town_cast_first = town->vertices + TOWN_FAR_VERTICES;
     s_gl.town_cast_count = town->casters ? town->cast_count : 0u;
     if (s_gl.town_cast_count)
-        memcpy(v + (size_t)s_gl.town_cast_first * stride, town->casters,
+        memcpy(v + (size_t)TOWN_FAR_VERTICES * stride, town->casters,
                (size_t)s_gl.town_cast_count * stride * sizeof(float));
     glGenVertexArrays(1, &s_gl.town_vao);
     glBindVertexArray(s_gl.town_vao);
     glGenBuffers(1, &s_gl.town_vbo);
     glBindBuffer(GL_ARRAY_BUFFER, s_gl.town_vbo);
-    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(count * stride * sizeof(float)),
-                 v, GL_STATIC_DRAW);
+    const size_t before = (size_t)town->vertices * stride * sizeof(float);
+    const size_t behind = tail * stride * sizeof(float);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(before + behind), NULL,
+                 GL_STATIC_DRAW);
+    glBufferSubData(GL_ARRAY_BUFFER, (GLintptr)before, (GLsizeiptr)behind, v);
     free(v);
     {
         const GLsizei bytes = (GLsizei)(stride * sizeof(float));
@@ -4126,25 +4357,33 @@ static bool EnsureTown(const Lufia2Hd2dTown *town) {
         }
     }
     glBindVertexArray(0);
+    s_gl.town_content = town->content;
     s_gl.town_vertices = town->vertices;
     s_gl.town_surface_from = town->surface_from;
     s_gl.town_has_walk = town->has_walk;
+    return true;
+}
 
-    /* The pictures, premultiplied so that a filtered edge stays clean. */
-    {
-        const size_t texels =
-            (size_t)town->tex_w * town->tex_h * town->textures;
-        uint8_t *pre = (uint8_t *)malloc(texels * 4u);
-        if (!pre)
-            return false;
-        for (size_t i = 0; i < texels; i++) {
-            const uint8_t *in = town->texels + i * 4u;
-            const unsigned a = in[3];
-            pre[i * 4u + 0] = (uint8_t)((in[0] * a + 127u) / 255u);
-            pre[i * 4u + 1] = (uint8_t)((in[1] * a + 127u) / 255u);
-            pre[i * 4u + 2] = (uint8_t)((in[2] * a + 127u) / 255u);
-            pre[i * 4u + 3] = (uint8_t)a;
-        }
+/* Sends up to `budget` bytes of the triangles; true once all are there. */
+static bool SendVertices(const Lufia2Hd2dTown *town, size_t *budget) {
+    const size_t all = (size_t)town->vertices * LUFIA2_HD2D_TOWN_FLOATS *
+                       sizeof(float);
+    const size_t left = all - s_gl.town_sent;
+    const size_t now = left < *budget ? left : *budget;
+    glBindBuffer(GL_ARRAY_BUFFER, s_gl.town_vbo);
+    glBufferSubData(GL_ARRAY_BUFFER, (GLintptr)s_gl.town_sent,
+                    (GLsizeiptr)now, (const uint8_t *)town->v + s_gl.town_sent);
+    *budget -= now;
+    s_gl.town_sent += now;
+    return s_gl.town_sent == all;
+}
+
+/* The same for the pictures, whole rows at a time, premultiplied so that a
+ * filtered edge stays clean. */
+static bool SendAtlas(const Lufia2Hd2dTown *town, size_t *budget) {
+    const size_t row = (size_t)town->tex_w * 4u;
+    const size_t all = row * town->tex_h * town->textures;
+    if (!s_gl.town_atlas) {
         glGenTextures(1, &s_gl.town_atlas);
         glBindTexture(GL_TEXTURE_2D_ARRAY, s_gl.town_atlas);
         glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER,
@@ -4155,62 +4394,247 @@ static bool EnsureTown(const Lufia2Hd2dTown *town) {
                         GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T,
                         GL_CLAMP_TO_EDGE);
-        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
         glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, (GLsizei)town->tex_w,
                      (GLsizei)town->tex_h, (GLsizei)town->textures, 0,
-                     GL_RGBA, GL_UNSIGNED_BYTE, pre);
-        free(pre);
+                     GL_RGBA, GL_UNSIGNED_BYTE, NULL);
     }
-
-    /* The sun's depth map, over all of the town. */
-    {
-        const char *tune = getenv("LUFIA2_HD2D_TOWN3D_SUN");
-        if (tune)
-            sscanf(tune, "%f,%f", &kTownSunAzimuth, &kTownSunHeight);
-        TownLightFrom(town, kTownSunAzimuth, kTownSunHeight);
-        s_gl.town_key_sun = false;
-        const float *lo = town->lo, *hi = town->hi;
-        const float *right = s_gl.town_right;
-        /* The sun's own depth map is made when a town out of doors first
-         * needs it (EnsureSun): no sun shines in a room. */
-
-        /* From straight above: x and z to a square, the highest nearest. */
-        const float x0 = lo[0] - 8.0f, z0 = lo[2] - 8.0f;
-        const float side = fmaxf(hi[0] - lo[0], hi[2] - lo[2]) + 16.0f;
-        const float y0 = lo[1] - 1.0f, dy = hi[1] - lo[1] + 2.0f;
-        const float top[16] = {
-            2.0f / side, 0.0f, 0.0f, -1.0f - 2.0f * x0 / side,
-            0.0f, 0.0f, 2.0f / side, -1.0f - 2.0f * z0 / side,
-            0.0f, -2.0f / dy, 0.0f, 1.0f + 2.0f * y0 / dy,
-            0.0f, 0.0f, 0.0f, 1.0f};
-        const TownMat above = TownRows(top);
-        s_gl.town_top_box[0] = x0;
-        s_gl.town_top_box[1] = z0;
-        s_gl.town_top_box[2] = 1.0f / side;
-        s_gl.town_top_y[0] = y0;
-        s_gl.town_top_y[1] = dy;
-        s_gl.town_height =
-            TownDepthMap(town, &above, TOWN_HEIGHT_SIZE, false, right, false,
-                         false);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, s_gl.town_atlas);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    while (s_gl.town_sent < all && *budget) {
+        const size_t line = s_gl.town_sent / row;
+        const size_t layer = line / town->tex_h, y = line % town->tex_h;
+        size_t rows = *budget / row + 1u;
+        if (rows > town->tex_h - y)
+            rows = town->tex_h - y;
+        const size_t bytes = rows * row;
+        const uint8_t *from = town->ready_texels
+                                  ? town->ready_texels + s_gl.town_sent : NULL;
+        uint8_t *made = NULL;
+        if (!from) {
+            made = (uint8_t *)malloc(bytes);
+            if (!made)
+                return false;
+            Lufia2Hd2dTownPremultiply(made, town->texels + s_gl.town_sent,
+                                      rows * town->tex_w);
+            from = made;
+        }
+        glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, (GLint)y, (GLint)layer,
+                        (GLsizei)town->tex_w, (GLsizei)rows, 1, GL_RGBA,
+                        GL_UNSIGNED_BYTE, from);
+        free(made);
+        s_gl.town_sent += bytes;
+        *budget -= bytes < *budget ? bytes : *budget;
     }
+    return s_gl.town_sent == all;
+}
+
+static void PutTownTiles(const Lufia2Hd2dTown *town, int tx, int ty,
+                         unsigned count,
+                         const Lufia2Hd2dTilePatch *const *patches);
+
+enum { TOWN_RUN = 32 };         /* tiles side by side drawn at once */
+
+/* Every tile the game had drawn anew goes back to what was built. */
+static void RestoreTown(const Lufia2Hd2dTown *town) {
+    if (!s_gl.town_touched)
+        return;
+    static const Lufia2Hd2dTilePatch *const kNone[TOWN_RUN];
+    glBindTexture(GL_TEXTURE_2D_ARRAY, s_gl.town_atlas);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    for (unsigned y = 0; y < town->tiles_high; y++) {
+        const uint8_t *touched =
+            s_gl.town_touched + (size_t)y * town->tiles_wide;
+        for (unsigned x = 0; x < town->tiles_wide;) {
+            unsigned n = 0;
+            while (x + n < town->tiles_wide && n < TOWN_RUN && touched[x + n])
+                n++;
+            if (n)
+                PutTownTiles(town, (int)x, (int)y, n, kNone);
+            x += n ? n : 1u;
+        }
+    }
+    free(s_gl.town_shown);
+    free(s_gl.town_asked);
+    free(s_gl.town_touched);
+    s_gl.town_shown = s_gl.town_asked = NULL;
+    s_gl.town_touched = NULL;
+}
+
+/* The town from straight above, as built: what stands in the sun's way and
+ * what shades the ground beside it. */
+static void TownAbove(const Lufia2Hd2dTown *town) {
+    const char *tune = getenv("LUFIA2_HD2D_TOWN3D_SUN");
+    if (tune)
+        sscanf(tune, "%f,%f", &kTownSunAzimuth, &kTownSunHeight);
+    TownLightFrom(town, kTownSunAzimuth, kTownSunHeight);
+    s_gl.town_key_sun = false;
+    const float *lo = town->lo, *hi = town->hi;
+    /* From straight above: x and z to a square, the highest nearest. */
+    const float x0 = lo[0] - 8.0f, z0 = lo[2] - 8.0f;
+    const float side = fmaxf(hi[0] - lo[0], hi[2] - lo[2]) + 16.0f;
+    const float y0 = lo[1] - 1.0f, dy = hi[1] - lo[1] + 2.0f;
+    const float top[16] = {
+        2.0f / side, 0.0f, 0.0f, -1.0f - 2.0f * x0 / side,
+        0.0f, 0.0f, 2.0f / side, -1.0f - 2.0f * z0 / side,
+        0.0f, -2.0f / dy, 0.0f, 1.0f + 2.0f * y0 / dy,
+        0.0f, 0.0f, 0.0f, 1.0f};
+    const TownMat above = TownRows(top);
+    s_gl.town_top_box[0] = x0;
+    s_gl.town_top_box[1] = z0;
+    s_gl.town_top_box[2] = 1.0f / side;
+    s_gl.town_top_y[0] = y0;
+    s_gl.town_top_y[1] = dy;
+    s_gl.town_height =
+        TownDepthMap(town, &above, s_gl.town_height, TOWN_HEIGHT_SIZE, false,
+                     s_gl.town_right, false, false, NULL);
+}
+
+static void EnsureSun(const Lufia2Hd2dTown *town);
+
+/* Brings the town in s_gl's fields further: up to `budget` bytes sent, and
+ * of the drawing one thing a call unless there is no hurry to spare
+ * (`all`). True once it is whole; false with a stage it cannot pass only
+ * where there is no memory. */
+static bool BuildTown(const Lufia2Hd2dTown *town, size_t budget, bool all) {
+    if (s_gl.town_stage == TOWN_NONE) {
+        if (!StartTown(town))
+            return false;
+        s_gl.town_stage = TOWN_VERTICES;
+        s_gl.town_sent = 0;
+    }
+    if (s_gl.town_stage == TOWN_VERTICES) {
+        if (!SendVertices(town, &budget))
+            return false;
+        s_gl.town_stage = TOWN_ATLAS;
+        s_gl.town_sent = 0;
+    }
+    if (s_gl.town_stage == TOWN_ATLAS) {
+        if (!budget || !SendAtlas(town, &budget))
+            return false;
+        s_gl.town_stage = TOWN_RESTORE;
+        if (!all)
+            return false;
+    }
+    if (s_gl.town_stage == TOWN_RESTORE) {
+        RestoreTown(town);
+        s_gl.town_stage = TOWN_ABOVE;
+    }
+    if (s_gl.town_stage == TOWN_ABOVE) {
+        TownAbove(town);
+        TownNoneStale();
+        s_gl.town_maps_hold = false;
+        s_gl.town_fresh = true;
+        s_gl.town_stage = TOWN_LIGHT;
+        if (!all)
+            return false;
+    }
+    if (s_gl.town_stage == TOWN_LIGHT) {
+        /* Ahead of its first picture: a town's sun map as built, of which
+         * then only what the game shows otherwise is drawn again; for the
+         * rooms of a house, which are lit as they are shown, a map to do
+         * that in. A scene with doors or walls cut away is rooms. */
+        if (!all && (town->door_count || town->cast_count)) {
+            if (!s_gl.town_key)
+                s_gl.town_key = TakeDepth(TOWN_SHADOW_SIZE, true);
+        } else if (!all) {
+            EnsureSun(town);
+        }
+        s_gl.town_stage = TOWN_WHOLE;
+    }
+    return true;
+}
+
+/* The scene whenever it comes up: its triangles and land beyond them, its
+ * pictures, and the view from above, which holds as long as the town stands
+ * still. What was made ready ahead, or kept, is only put in place. */
+static bool EnsureTown(const Lufia2Hd2dTown *town) {
+    if (!EnsureTownPrograms())
+        return false;
+    if (s_gl.town_generation == town->generation)
+        return true;
+    if (s_gl.town_content)
+        LeaveTown();
+    if (s_gl.town_content != town->content) {
+        TownObjects *kept = KeptTown(town->content);
+        s_gl.town_used = ++s_gl.town_clock;
+        SwapTown(kept);
+    }
+    s_gl.town_generation = 0;
+    /* The rooms' cells stay uploaded; what was made for them goes. */
+    s_gl.town_hide_generation = 0;
+    s_gl.town_light_count = 0;
+    if (!BuildTown(town, SIZE_MAX, true))
+        return false;
     s_gl.town_generation = town->generation;
     return true;
 }
 
-/* The sun's depth map, over all of the town, made once a scene. */
+/* The next step of the town that is to come. */
+static void TownAhead(const Lufia2Hd2dTown *town) {
+    TownObjects *kept = KeptTown(town->content);
+    if (kept->town_content == town->content &&
+        kept->town_stage == TOWN_WHOLE)
+        return;
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_BLEND);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    SwapTown(kept);
+    BuildTown(town, TOWN_SLICE, false);
+    s_gl.town_used = ++s_gl.town_clock;
+    SwapTown(kept);
+}
+
+void Lufia2Hd2dGlAhead(void) {
+    const Lufia2Hd2dTown *town = Lufia2Hd2dTownComing();
+    if (town && town->content == s_gl.town_content)
+        town = NULL;
+    if (s_gl.failed || s_gl.town_failed || (s_gl.ready && !town))
+        return;
+    const uint64_t since = Lufia2Hd2dPerfNow();
+    /* What the presenter has set up for the picture of this frame, which
+     * is yet to be drawn, not always here. */
+    GLint viewport[4], vao = 0, buffer = 0, program = 0, texture = 0;
+    glGetIntegerv(GL_VIEWPORT, viewport);
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &vao);
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &buffer);
+    glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+    glActiveTexture(GL_TEXTURE0);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
+    if (!s_gl.ready) {
+        if (EnsureReady() && EnsureTownPrograms())
+            MakeDepths();
+    } else if (town) {
+        TownAhead(town);
+    }
+    glBindVertexArray((GLuint)vao);
+    glBindBuffer(GL_ARRAY_BUFFER, (GLuint)buffer);
+    glUseProgram((GLuint)program);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, (GLuint)texture);
+    glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+    Lufia2Hd2dPerfAdd(LUFIA2_HD2D_PERF_AHEAD, since);
+}
+
+/* The sun's depth map, over all of the town: made once a scene, and again
+ * where tiles have changed. */
 static void EnsureSun(const Lufia2Hd2dTown *town) {
     if (s_gl.town_sunny)
         return;
     if (s_gl.town_key_sun) {     /* a room's key light stood there */
         TownLightFrom(town, kTownSunAzimuth, kTownSunHeight);
         s_gl.town_key_sun = false;
+        s_gl.town_maps_hold = false;
     }
     TownMat mvp;
     memcpy(mvp.m, s_gl.town_sun_mvp, sizeof mvp.m);
-    s_gl.town_shadow = TownDepthMap(town, &mvp, TOWN_SHADOW_SIZE, true,
-                                    s_gl.town_right, false, false);
+    s_gl.town_shadow = TownDepthMap(
+        town, &mvp, s_gl.town_shadow, TOWN_SHADOW_SIZE, true, s_gl.town_right,
+        false, false, s_gl.town_maps_hold ? s_gl.town_stale : NULL);
     s_gl.town_sunny = true;
+    s_gl.town_maps_hold = true;
+    TownNoneStale();
 }
 
 /* A shadow sampler must have a depth map to look at even where it is never
@@ -4251,7 +4675,12 @@ static void EnsureRoom(const Lufia2Hd2dTown *town,
     if (s_gl.town_hide_generation == town->generation &&
         s_gl.town_masked == masked && (!masked || s_gl.town_hide_key == key))
         return;
-    if (masked) {
+    /* The same room, but for tiles drawn anew: only where those show. */
+    const bool same = s_gl.town_maps_hold && s_gl.town_key_sun &&
+                      s_gl.town_masked == masked &&
+                      (!masked || s_gl.town_hide_key == key);
+    const float *stale = same ? s_gl.town_stale : NULL;
+    if (masked && !same) {
         const size_t cells = (size_t)ground->cells_wide * ground->cells_high;
         uint8_t *texels = (uint8_t *)malloc(cells);
         if (!texels)
@@ -4290,9 +4719,9 @@ static void EnsureRoom(const Lufia2Hd2dTown *town,
             0.0f, -2.0f / dy, 0.0f, 1.0f + 2.0f * y0 / dy,
             0.0f, 0.0f, 0.0f, 1.0f};
         const TownMat above = TownRows(top);
-        if (s_gl.town_height) glDeleteTextures(1, &s_gl.town_height);
-        s_gl.town_height = TownDepthMap(town, &above, TOWN_HEIGHT_SIZE, false,
-                                        s_gl.town_right, masked, false);
+        s_gl.town_height = TownDepthMap(
+            town, &above, s_gl.town_height, TOWN_HEIGHT_SIZE, false,
+            s_gl.town_right, masked, false, stale);
     }
     /* The key light from the front left, over the room alone, with the
      * cut-away front wall at its full height: the sun's fields hold it,
@@ -4302,22 +4731,29 @@ static void EnsureRoom(const Lufia2Hd2dTown *town,
         if (tune)
             sscanf(tune, "%f,%f,%f", &kRoomKey, &kRoomKeyAzimuth,
                    &kRoomKeyHeight);
-        if (s_gl.town_key) glDeleteTextures(1, &s_gl.town_key);
-        s_gl.town_key = 0;
+        if (kRoomKey <= 0.0f)
+            GiveDepth(&s_gl.town_key, true);
         if (kRoomKey > 0.0f) {
             TownLightFrom(town, kRoomKeyAzimuth, kRoomKeyHeight);
             s_gl.town_key_sun = true;
             s_gl.town_sunny = false;
             TownMat key;
             memcpy(key.m, s_gl.town_sun_mvp, sizeof key.m);
-            s_gl.town_key = TownDepthMap(town, &key, TOWN_SHADOW_SIZE, true,
-                                         s_gl.town_right, masked, true);
+            s_gl.town_key = TownDepthMap(town, &key, s_gl.town_key,
+                                         TOWN_SHADOW_SIZE, true,
+                                         s_gl.town_right, masked, true, stale);
         }
     }
+    s_gl.town_maps_hold = true;
+    TownNoneStale();
+    if (same)
+        return;
+    const uint64_t since = Lufia2Hd2dPerfNow();
     s_gl.town_light_count = Lufia2Hd2dTownLights(
         town, masked ? ground->hidden : NULL, ground->cells_wide,
         ground->cells_high, s_gl.town_lights,
         (unsigned)(sizeof s_gl.town_lights / sizeof s_gl.town_lights[0]));
+    Lufia2Hd2dPerfAdd(LUFIA2_HD2D_PERF_LIGHTS, since);
     /* The doors of the room shown: the cell just inside each one's outer
      * end not hidden. */
     s_gl.room_door_count = 0;
@@ -4345,6 +4781,20 @@ static void EnsureRoom(const Lufia2Hd2dTown *town,
                     l->uv[3]);
         }
     }
+}
+
+/* The time of a part of the frame (LUFIA2_HD2D_PERF), with the GPU's share
+ * where that is asked for. */
+static uint64_t PerfBegin(void) {
+    if (Lufia2Hd2dPerfFinishes())
+        glFinish();
+    return Lufia2Hd2dPerfNow();
+}
+
+static void PerfEnd(Lufia2Hd2dPerfPart part, uint64_t from) {
+    if (Lufia2Hd2dPerfFinishes())
+        glFinish();
+    Lufia2Hd2dPerfAdd(part, from);
 }
 
 static void SetTownLight(const Program *p, const TownMat *mvp,
@@ -4570,8 +5020,6 @@ static bool TownCastShadows(const Lufia2Hd2dScene *scene, int vertices) {
  * A layer of one picture takes the patch's lower layer, one of what stands
  * the layer it stands in, both the upper over the lower; where the patch
  * has no picture the ground and the filled copies keep what they had. */
-enum { TOWN_RUN = 32 };         /* tiles side by side drawn at once */
-
 /* The texels a tile keeps see-through while it shows the patch's words
  * (the scene's CUT1: the background a lever stone's drawing paints round
  * it, in each look of the lever), eight bytes of a bit per texel; NULL
@@ -4597,6 +5045,9 @@ static void PutTownTiles(const Lufia2Hd2dTown *town, int tx, int ty,
     static uint8_t texels[8 * 8 * TOWN_RUN * 8 * 4];
     const uint8_t *drawn =
         town->tile_drawn + (size_t)ty * town->tiles_wide + (size_t)tx;
+    if (s_gl.town_touched)
+        memset(s_gl.town_touched + (size_t)ty * town->tiles_wide + (size_t)tx,
+               1, count);
     unsigned first = 8u, last = 0u;
     for (unsigned i = 0; i < count; i++)
         for (unsigned k = 0; k < town->textures && k < 8u; k++)
@@ -4801,6 +5252,76 @@ static float TownStandLift(const Lufia2Hd2dTown *town, float map_x,
     return high;
 }
 
+/* The height of the floor at a place of the map itself, not of its picture:
+ * a floor h high shows h rows further up. */
+static float TownFloorAt(const Lufia2Hd2dTown *town, float map_x, float z) {
+    float high = 0.0f;
+    bool held = false;
+    for (unsigned i = 0; i < town->stand_count; i++) {
+        const int16_t *box = town->stands + (size_t)i * 5u;
+        const float row = z - (float)box[4] - 1.0f;
+        if (map_x >= (float)box[0] && map_x < (float)box[1] &&
+            row >= (float)box[2] && row < (float)box[3] &&
+            (!held || (float)box[4] > high)) {
+            high = (float)box[4];
+            held = true;
+        }
+    }
+    return high;
+}
+
+/* Someone who jumps: the game only moves their picture. In the map they go
+ * one cell on, a pixel a picture, up a little on the way, and then down to
+ * the floor there. So how high they are follows from where they are and the
+ * picture row: over the ledge above it, and down only as they fall. `*floor`
+ * and `*floor_z`: the ground under them, for their shadow. False when they
+ * do not jump; every body is followed, so that a jump's start is known. */
+static bool TownJump(const Lufia2Hd2dTown *town, const Lufia2Hd2dActor *actor,
+                     uint32_t serial, float map_x, float map_row,
+                     float *stand, float *floor, float *floor_z) {
+    enum { CELL = 16 };
+    static struct {
+        float x, z;
+        uint32_t from;
+        bool jumps, across, north;
+    } kept[256];
+    if (!actor->owner || actor->loose ||
+        actor->kind == LUFIA2_HD2D_ACTOR_FLOATER)
+        return false;
+    const unsigned who = actor->owner;
+    if (!actor->jumps) {
+        kept[who].x = map_x;
+        kept[who].z = map_row + *stand;
+        kept[who].jumps = false;
+        return false;
+    }
+    if (!kept[who].jumps) {
+        /* First seen in the air: as if from here. */
+        if (fabsf(kept[who].x - map_x) + fabsf(kept[who].z - *stand - map_row) >
+            2.0f * CELL) {
+            kept[who].x = map_x;
+            kept[who].z = map_row + *stand;
+        }
+        kept[who].jumps = true;
+        kept[who].from = serial - 1u;
+        kept[who].across = kept[who].north = false;
+    }
+    if (fabsf(map_x - kept[who].x) > 3.0f)
+        kept[who].across = true;
+    float z = kept[who].z;
+    if (!kept[who].across) {
+        const float gone =
+            fminf((float)(uint32_t)(serial - kept[who].from), (float)CELL);
+        if (gone < 6.0f && map_row - z < -6.0f && !(*stand < 0.0f))
+            kept[who].north = true;
+        z += kept[who].north ? -gone : gone;
+    }
+    *floor_z = z;
+    *floor = TownFloorAt(town, map_x, z);
+    *stand = fmaxf(z - map_row, *floor);
+    return true;
+}
+
 /* Whether what stands over a pit goes down into it: a body always; a loose
  * thing only when it was down there as the room came up (a small creature),
  * or climbed down. What appears over a pit later, or comes in over its edge
@@ -4863,10 +5384,13 @@ static void PatchTown(const Lufia2Hd2dTown *town,
     if (!s_gl.town_shown) {
         s_gl.town_shown = (uint32_t *)malloc(tiles * sizeof(uint32_t));
         s_gl.town_asked = (uint32_t *)calloc(tiles, sizeof(uint32_t));
-        if (!s_gl.town_shown || !s_gl.town_asked) {
+        s_gl.town_touched = (uint8_t *)calloc(tiles, 1);
+        if (!s_gl.town_shown || !s_gl.town_asked || !s_gl.town_touched) {
             free(s_gl.town_shown);
             free(s_gl.town_asked);
+            free(s_gl.town_touched);
             s_gl.town_shown = s_gl.town_asked = NULL;
+            s_gl.town_touched = NULL;
             return;
         }
         for (size_t t = 0; t < tiles; t++)
@@ -4875,6 +5399,10 @@ static void PatchTown(const Lufia2Hd2dTown *town,
         s_gl.town_patch_frame = 0;
     }
     const uint32_t frame = ++s_gl.town_patch_frame;
+    /* In a town's first picture its depth maps, made as it was built, take
+     * whatever the game shows otherwise. */
+    const bool fresh = s_gl.town_fresh;
+    s_gl.town_fresh = false;
     unsigned drawn = 0, changed = 0;
     /* Whatever the passes before left bound stays bound. */
     GLint was_bound = 0, was_unpack = 4, was_row = 0;
@@ -4900,6 +5428,8 @@ static void PatchTown(const Lufia2Hd2dTown *town,
             s_gl.town_asked[t] = frame;
             s_gl.town_shown[t] = ((uint32_t)q->lower_word << 16) |
                                  q->upper_word;
+            if (fresh)
+                TownStale(town, t);
             run[n++] = q;
         }
         PutTownTiles(town, p->tile_x, p->tile_y, n, run);
@@ -4916,6 +5446,8 @@ static void PatchTown(const Lufia2Hd2dTown *town,
         PutTownTile(town, p->tile_x, p->tile_y, p);
         if (s_gl.town_shown[t] != now)
             changed++;
+        if (fresh || s_gl.town_shown[t] != now)
+            TownStale(town, t);
         s_gl.town_shown[t] = now;
         drawn++;
     }
@@ -4933,6 +5465,7 @@ static void PatchTown(const Lufia2Hd2dTown *town,
             if (s_gl.town_asked[t] == frame || s_gl.town_shown[t] == built)
                 continue;
             PutTownTile(town, x, y, NULL);
+            TownStale(town, t);
             s_gl.town_shown[t] = built;
             drawn++;
             changed++;
@@ -4941,7 +5474,7 @@ static void PatchTown(const Lufia2Hd2dTown *town,
      * whose words changed (a pillar pushed away and on, a bush cut): the
      * sun's map and a room's maps are made anew, else the pillar's shadow
      * stays where it stood and none falls where it went. */
-    if (changed) {
+    if (changed || (fresh && drawn)) {
         s_gl.town_sunny = false;
         s_gl.town_hide_generation = 0;
     }
@@ -5108,9 +5641,14 @@ static void MoveBalloon(const Lufia2Hd2dScene *scene,
 static bool DrawTown(const Lufia2Hd2dScene *scene,
                      const Lufia2Hd2dView *view, Finish *finish,
                      const Lufia2Hd2dTown *town) {
-    if (!EnsureTown(town))
+    uint64_t since = PerfBegin();
+    const bool built = EnsureTown(town);
+    PerfEnd(LUFIA2_HD2D_PERF_TOWN, since);
+    if (!built)
         return false;
+    since = PerfBegin();
     PatchTown(town, &scene->ground);
+    PerfEnd(LUFIA2_HD2D_PERF_PATCH, since);
     {
         const char *tune = getenv("LUFIA2_HD2D_TOWN3D_CAMERA");
         if (tune)
@@ -5127,10 +5665,12 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
      * windows and its fire, in nothing but the dark the game draws round
      * it. A town out of doors: the sun, land beyond, haze. */
     const bool room = ground->enclosed;
+    since = PerfBegin();
     if (room)
         EnsureRoom(town, ground);
     else
         EnsureSun(town);
+    PerfEnd(room ? LUFIA2_HD2D_PERF_ROOM : LUFIA2_HD2D_PERF_SUN, since);
     const bool masked = room && s_gl.town_masked;
     const float wide = (float)scene->width;
     const float aspect = (float)s_gl.width / (float)s_gl.height;
@@ -5253,7 +5793,11 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
              * floor (a pit) it stands down there, as much smaller as it is
              * farther away; what flies over it stays up, only its shadow
              * goes down. */
-            const float stand = TownStandLift(town, pivot, south + foot);
+            float stand = TownStandLift(town, pivot, south + foot);
+            float floor_y = stand, floor_z = south + foot + stand;
+            if (!plain)
+                TownJump(town, actor, scene->serial, pivot, south + foot,
+                         &stand, &floor_y, &floor_z);
             const bool sinks = TownSinks(town, scene, actor, stand);
             const float raised = stand >= 0.0f || sinks ? stand : 0.0f;
             for (int c = 0; c < 4; c++) {
@@ -5314,8 +5858,8 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
                 const float u = (c & 1) ? 1.0f : -1.0f;
                 const float w = (c >> 1) ? 1.0f : -1.0f;
                 flat[c][0] = pivot + u * rx;
-                flat[c][1] = stand + 0.05f;
-                flat[c][2] = south + foot + stand + w * rz;
+                flat[c][1] = floor_y + 0.05f;
+                flat[c][2] = floor_z + w * rz;
                 e[c][0] = u;
                 e[c][1] = w;
                 e[c][2] = e[c][3] = 0.0f;

@@ -38,6 +38,7 @@ enum {
 
     LUFIA2_HD2D_NATIVE_WIDTH = 256,
     LUFIA2_HD2D_HEIGHT = 224,
+    LUFIA2_HD2D_JUMP_SLOTS = 0x28,
     LUFIA2_HD2D_MAX_WIDTH = 800,
     LUFIA2_HD2D_OAM_SLOTS = 128,
     LUFIA2_HD2D_ENEMIES = 6,
@@ -222,6 +223,9 @@ typedef struct Lufia2Hd2dFrame {
     /* With an owner: the picture row its feet end on (bottom of the tile
      * its place is), where what it carries or holds over its head belongs. */
     int16_t sprite_owner_feet[LUFIA2_HD2D_OAM_SLOTS];
+    /* Whether the game's actor in each slot is in a jump: over a ledge, a
+     * gap, down into a pit. */
+    bool actor_jumps[LUFIA2_HD2D_JUMP_SLOTS];
     /* What the sprites are drawn from: all of VRAM, where in it the two
      * sprite character tables lie, and the sprites' half of the palette as
      * the game wrote it. A field's sprites are drawn from these by the
@@ -261,6 +265,7 @@ typedef struct Lufia2Hd2dActor {
      * thrown, shot or carried, or a small creature. */
     uint8_t owner;
     bool loose;
+    bool jumps;                  /* in the air: a jump over or off a ledge */
 } Lufia2Hd2dActor;
 
 /* One tile of one layer of a field that stands: part of an object drawn for

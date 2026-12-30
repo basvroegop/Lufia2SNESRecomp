@@ -112,6 +112,8 @@ static void PresetRender(void *opaque, uint32_t source_texture,
     const Lufia2Hd2dFrame *frame = s_pending;
     s_pending = NULL;
 
+    if (Lufia2Hd2dEnabled(LUFIA2_HD2D_MAP))
+        Lufia2Hd2dGlAhead();
     if (frame && RenderScene(frame, viewport_x, viewport_y, viewport_width,
                              viewport_height)) {
         if (s_shot[0])
