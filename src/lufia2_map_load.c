@@ -104,16 +104,24 @@ bool Lufia2MapLoadInProgress(void) {
         (MapFieldIsPending() && s_pending_frames <= LUFIA2_MAX_PENDING_FRAMES);
 }
 
+bool Lufia2MapLoadRewriting(void) {
+    return s_loading;
+}
+
 uint32_t Lufia2MapLoadGeneration(void) {
     return s_generation;
 }
 
 void Lufia2MapLoadStateChanged(void) {
+    /* A restored state stands in a map its own load already put in place:
+       that one is taken as committed, so that the next door is reported as
+       a load on its way from the moment it is touched, as after any load. */
+    const uint8_t field = g_ram[LUFIA2_CURRENT_MAP];
     s_loading = false;
-    s_committed = false;
+    s_committed = field != 0;
     s_pending_map = 0;
-    s_committed_map = 0;
-    s_pending_field = g_ram[LUFIA2_CURRENT_MAP];
+    s_committed_map = field;
+    s_pending_field = field;
     s_pending_frames = 0;
     s_generation++;
 }

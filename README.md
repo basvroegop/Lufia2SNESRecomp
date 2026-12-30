@@ -54,6 +54,8 @@ copy `saves` and `gamedata` over.
 - Switchable text language and custom translations, see
   [TRANSLATIONS.md](scripts/TRANSLATIONS.md)
 - Optional Frue Lufia Experience, see below
+- HD-2D with OpenGL: Battle, the world map, towns and dungeons as small lit
+  dioramas built from the original graphics, see [docs/HD2D.md](docs/HD2D.md)
 
 ## RetroAchievements
 
@@ -92,6 +94,8 @@ key is under **Settings > RetroAchievements**.
 
 | Default key | Action |
 |---|---|
+| F5 | HD-2D on or off, all of it (fixed key) |
+| F6, F7, F8 | HD-2D on or off for Battle, the world map, towns and dungeons (fixed keys) |
 | F10 | Achievements (gamepad: L3) |
 | F11 | Save states (gamepad: Select + R) |
 | F12 | Rewind (gamepad: Select + right stick) |
@@ -157,6 +161,22 @@ sudo apt install build-essential cmake ninja-build pkg-config python3 \
 cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build/linux --parallel
 ```
+
+### macOS
+
+Requirements: Xcode command line tools, CMake 3.24 or later, Ninja, Python 3
+and a Rust toolchain (`cargo` on `PATH`; the recompiler builds its analyzer
+with it). With Homebrew: `brew install cmake ninja rustup && rustup default
+stable`.
+
+```bash
+git submodule update --init --recursive
+cmake -S . -B build/mac -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build/mac --parallel
+```
+
+The executable is written to `build/mac/Lufia2Recomp`. Apple Silicon and
+OpenGL 3.3 (the system's 4.1 core profile) are what this has been run on.
 
 For build options (Vulkan etc.) see [docs/SETTINGS.md](docs/SETTINGS.md).
 

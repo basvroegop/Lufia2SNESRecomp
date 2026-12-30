@@ -13,6 +13,7 @@
 
 # Runtime data
 /saves/
+/gamedata/
 *.srm
 *.sav
 config.ini
@@ -59,8 +60,9 @@ Desktop.ini
 /PC_CAPTURE_FINDINGS_*.json
 /audit_platform1.py
 
-# Local tooling
-/tools/
+# Local tooling, apart from the HD-2D object editor
+/tools/*
+!/tools/hd2d_editor/
 
 # User-extracted proprietary game artwork. The loader and metadata are tracked;
 # each user generates the TGA locally from their own game capture.

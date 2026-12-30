@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<title>Lufia II HD-2D objecten</title>
+<link rel="stylesheet" href="editor.css">
+</head>
+<body>
+<div id="app">
+  <aside id="left">
+    <div class="head">Kaarten <span id="romTitle" class="dim"></span></div>
+    <input id="mapFilter" type="search" placeholder="Zoek kaart (nummer of naam)…">
+    <ul id="mapList" class="list"></ul>
+  </aside>
+
+  <main id="centre">
+    <div id="toolbar">
+      <div class="group" id="tools">
+        <button data-tool="select" title="Selecteer (S): klik op een tegel om het object daar te kiezen">Selecteer</button>
+        <button data-tool="brush" title="Kwast (B): sleep om tegels aan het gekozen object toe te voegen">Kwast</button>
+        <button data-tool="rect" title="Rechthoek (R): sleep een rechthoek om alle tegels erin toe te voegen">Rechthoek</button>
+        <button data-tool="erase" title="Gum (E): sleep om tegels weg te halen; met Alt alleen uit het gekozen object">Gum</button>
+        <button data-tool="foot" title="Voet (V): klik/sleep op tegels van het gekozen object om voettegels aan/uit te zetten">Voet</button>
+        <button data-tool="eave" title="Dakrand (D): klik of sleep in het gekozen object naar de plek waar de muur ophoudt en het dak begint; alles boven die lijn is dak. Klik op de voetlijn om het dak weg te halen. Met Shift ingedrukt: teken de rand per kolom, bv. langs de schuine randen van een geveltop, zodat die driehoek rechtop blijft staan">Dakrand</button>
+        <button data-tool="layer" title="Laag (L): klik/sleep om de lagen van een tegel te wisselen: boven / onder / beide">Laag</button>
+        <button data-tool="wand" title="Toverstaf (W): klik om het aaneengesloten gebied dat geen kale grond is toe te voegen">Toverstaf</button>
+      </div>
+      <div class="group">
+        <button id="brushSize" title="Kwastgrootte (T): cel 16x16 of tegel 8x8">Cel 16x16</button>
+        <select id="kindSelect" title="Soort voor nieuwe objecten"></select>
+        <button id="newObj" title="Nieuw object van deze soort (N)">Nieuw object</button>
+      </div>
+      <div class="group" id="views">
+        <button data-view="normal" title="Normaal (1): kaart met kleuren, randen en voetlijnen">Normaal</button>
+        <button data-view="stand" title="Staand (2): alleen wat rechtop komt te staan is in kleur">Staand</button>
+        <button data-view="bare" title="Kaal (3): alleen de kaart">Kaal</button>
+      </div>
+      <div class="group">
+        <button id="togPri" class="toggle" title="Over sprites (P): arceer tegels met de prioriteitsbit (/ onder, \ boven)">Over sprites</button>
+        <button id="togBlocked" class="toggle" title="Geblokkeerd (K): massieve cellen en muurranden (waar je niet langs kunt lopen)">Geblokkeerd</button>
+        <button id="togGrid" class="toggle" title="Raster (G)">Raster</button>
+      </div>
+      <div class="group">
+        <button id="undo" title="Ongedaan maken (Ctrl/Cmd+Z)">↶</button>
+        <button id="redo" title="Opnieuw (Ctrl/Cmd+Shift+Z)">↷</button>
+        <span id="saveState" class="saved">Opgeslagen</span>
+      </div>
+    </div>
+    <div id="canvasWrap"><canvas id="view"></canvas><div id="toast"></div></div>
+    <div id="status">&nbsp;</div>
+  </main>
+
+  <aside id="right">
+    <div class="head">Objecten <span id="objCount" class="dim"></span></div>
+    <ul id="objList" class="list"></ul>
+    <div id="props">
+      <div id="noSel" class="dim">Geen object gekozen. Klik met Selecteer op een object, of begin te tekenen met de Kwast.</div>
+      <div id="selProps" hidden>
+        <label>Soort <select id="propKind"></select></label>
+        <label>Naam <input id="propName" type="text" placeholder="(optioneel)"></label>
+        <label title="Hoeveel tegelrijen (8 pixels) de muur hoog is, gemeten vanaf de voetlijn. Wat daarboven zit is dak en ligt naar achteren. Leeg of 0: geen dak, het hele object staat rechtop.">Muurhoogte in tegels (leeg = geen dak)
+          <input id="propEave" type="number" min="0" max="254" step="1" placeholder="geen dak"></label>
+        <label title="Voor water of een verdiepte vloer: hoeveel tegelrijen (8 pixels) dit object onder de grond ligt. Het staat dan niet rechtop maar ligt plat op die diepte. Een muur of brug met zijn voetlijn erop staat er verticaal in. Leeg of 0: het object staat gewoon op de grond.">Ligt verdiept, in tegels (leeg = niet)
+          <input id="propSink" type="number" min="0" max="31" step="1" placeholder="niet verdiept"></label>
+        <div id="propInfo" class="dim"></div>
+        <button id="gableClear" hidden title="Wis de per kolom getekende dakrand (geveltop): overal geldt weer de muurhoogte van het object">Geveltop wissen</button>
+        <button id="footBottom" title="Wis alle voettegels: het object staat op zijn onderste tegel per kolom">Voet: onderkant (standaard)</button>
+        <button id="footCells" title="Markeer de onderste tegelrij van elke cel: elke celrij staat los">Voet: per cel</button>
+        <button id="findSame" title="Maak een kopie op elke andere plek op deze kaart met hetzelfde plaatje">Zoek gelijke</button>
+        <button id="findAll" title="Hetzelfde op alle andere kaarten (schrijft hun bestanden)">Zoek op alle kaarten</button>
+        <button id="delObj" class="danger" title="Verwijder object (Delete)">Verwijder object</button>
+      </div>
+    </div>
+    <div id="help" class="dim">
+      Slepen met spatie, middelste of rechter knop = schuiven; wiel = zoomen.
+      Dakrand met Shift = geveltop per kolom. Toetsen: S B R E V D L W, N nieuw, 1 2 3 weergave, T kwastgrootte, Delete wissen.
+    </div>
+  </aside>
+</div>
+<div id="selftest" hidden></div>
+<script src="editor.js"></script>
+</body>
+</html>

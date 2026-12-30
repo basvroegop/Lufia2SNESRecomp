@@ -506,6 +506,14 @@ set(LUFIA2_HOST_SOURCES
     src/desktop_glue.c
     src/lufia2_battle.c
     src/lufia2_battle_widescreen.c
+    src/lufia2_dev_script.c
+    src/lufia2_hd2d.c
+    src/lufia2_hd2d_gl.c
+    src/lufia2_hd2d_objects.c
+    src/lufia2_hd2d_town.c
+    src/lufia2_hd2d_shadow.c
+    src/lufia2_hd2d_present.c
+    src/lufia2_hd2d_scene.c
     src/lufia2_game_info.c
     patches/lufia2_intro_mode7_world.c
     patches/lufia2_mode7_substep.c
@@ -772,7 +780,24 @@ lufia2_target_config_overlay(Lufia2Recomp "${SNESRECOMP_ROOT}")
 include("${CMAKE_SOURCE_DIR}/cmake/Lufia2SoundMenu.cmake")
 lufia2_target_sound_menu_patch(Lufia2Recomp)
 
+# The HD-2D renderer talks to OpenGL through the loader the presenter already
+# initialised; only its own translation unit sees that header.
+set_source_files_properties(src/lufia2_hd2d_gl.c PROPERTIES
+    INCLUDE_DIRECTORIES "${RECOMP_UI_ROOT}/src/third_party")
+
 if(NOT VITA)
+    # Replays a recorded Battle frame through the HD-2D renderer, off screen.
+    add_executable(Lufia2Hd2dPreview EXCLUDE_FROM_ALL
+        scripts/tests/hd2d_preview.c
+        src/lufia2_hd2d_scene.c src/lufia2_hd2d_gl.c
+        src/lufia2_hd2d_objects.c src/lufia2_hd2d_town.c
+        src/lufia2_hd2d_shadow.c src/lufia2_dev_script.c)
+    target_include_directories(Lufia2Hd2dPreview PRIVATE
+        "${CMAKE_SOURCE_DIR}/src" "${RECOMP_UI_ROOT}/src/third_party")
+    target_link_libraries(Lufia2Hd2dPreview PRIVATE
+        SDL3::SDL3 snesrecomp_platform)
+    target_compile_definitions(Lufia2Hd2dPreview PRIVATE SDL_MAIN_HANDLED)
+
     if(EXISTS "${CMAKE_SOURCE_DIR}/tools/battle_ui_preview.c")
         add_executable(Lufia2BattleUiPreview EXCLUDE_FROM_ALL
             tools/battle_ui_preview.c src/lufia2_battle_ui.c)
@@ -843,6 +868,16 @@ add_custom_command(TARGET Lufia2Recomp POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
         "${CMAKE_SOURCE_DIR}/assets/ui/battle_layout.l2ui"
         "$<TARGET_FILE_DIR:Lufia2Recomp>/assets/ui"
+)
+
+# What stands on each town's and dungeon's map, drawn in tools/hd2d_editor:
+# tile coordinates only, no graphics.
+add_custom_command(TARGET Lufia2Recomp POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E make_directory
+        "$<TARGET_FILE_DIR:Lufia2Recomp>/assets/hd2d"
+    COMMAND "${CMAKE_COMMAND}" -E copy_directory
+        "${CMAKE_SOURCE_DIR}/assets/hd2d"
+        "$<TARGET_FILE_DIR:Lufia2Recomp>/assets/hd2d"
 )
 
 if(WIN32 AND TARGET SDL3::SDL3-shared)

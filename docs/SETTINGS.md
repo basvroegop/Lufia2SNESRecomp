@@ -10,6 +10,7 @@ Most settings are in the launcher. These are easier to change in `config.ini`:
 | `HDMode7Filter` | `Off`, `On` | Smooths the world map. Off keeps it pixel exact. |
 | `PresentRateHz` | `0` or a number | Refresh rate, if the detected one is wrong, for example over remote desktop. |
 | `Shader` | path to a `.glslp` file | Shader preset, OpenGL only. |
+| `HD2DBattle`, `HD2DWorldMap`, `HD2DMaps` | `On`, `Off` | HD-2D for Battle, the world map, towns and dungeons, OpenGL only; F6, F7 and F8 switch them while playing, F5 all three. See [HD2D.md](HD2D.md). |
 
 `OutputMethod` picks the renderer: `SDL`, `SDL-Software`, `OpenGL` or `Vulkan`.
 If one can't start, the game falls back to the next simpler one.
@@ -44,7 +45,7 @@ Pass these to CMake as `-D<option>=ON` or `OFF`:
 | Option | |
 |---|---|
 | `LUFIA2_ENABLE_VULKAN` | Adds the Vulkan renderer. Needs the Vulkan SDK with `glslc`. The releases have it. |
-| `LUFIA2_ENABLE_EXACT_TIMING` | On by default. Off costs less CPU time, but leaves out the Japanese version and some bug fixes. |
+| `LUFIA2_ENABLE_EXACT_TIMING` | On by default. Off costs less CPU time, but leaves out the Japanese version and some bug fixes. HD-2D has only been checked with it on. |
 | `LUFIA2_ENABLE_RUNTIME_LOG` | Logs maps, music and widescreen. |
 | `LUFIA2_ENABLE_PATCH_REPORTING` | Counts how often the patches run. |
 

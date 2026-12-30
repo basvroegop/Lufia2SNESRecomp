@@ -1,4 +1,5 @@
 #include "lufia2_sprite_visibility.h"
+#include "lufia2_hd2d.h"
 #include "lufia2_map_visibility.h"
 #include "lufia2_program.h"
 #include "widescreen.h"
@@ -87,13 +88,15 @@ static void WriteUntimed(void *context, uint32_t address, uint8_t value) {
 
 /* The original code has built its 4:3 list and spent its time. Build the wide
  * list over it, before the frame's sprites are released for upload. */
-static void WidenActorSprites(CpuState *cpu, uint32_t pc24) {
+static void WidenList(CpuState *cpu) {
     Multiplication math = {0};
     const Lufia2Memory memory = {ReadUntimed, WriteUntimed, &math, NULL, NULL};
     Lufia2CpuState state;
 
-    (void)pc24;
-    if (!g_ws_active || !Lufia2MapWidescreenIsActive())
+    /* A staged HD-2D field has had the game's own window widened, and
+     * tells its sprites apart by that window. */
+    if (!g_ws_active || !Lufia2MapWidescreenIsActive() ||
+        Lufia2Hd2dWidensFieldSprites())
         return;
     if (g_ram[(uint16_t)(cpu->D + DP_ACTOR_COUNT)] != 0)
         g_ram[LAST_ACTOR_ENTRY] = (uint8_t)(
@@ -102,6 +105,12 @@ static void WidenActorSprites(CpuState *cpu, uint32_t pc24) {
     state.accumulator_is_8_bit = 1;
     state.index_is_8_bit = 1;
     (void)Lufia2PatchedFieldActorSprites(&memory, &state);
+}
+
+static void WidenActorSprites(CpuState *cpu, uint32_t pc24) {
+    (void)pc24;
+    WidenList(cpu);
+    Lufia2Hd2dSpritesListed(cpu->D);
 }
 #endif
 
