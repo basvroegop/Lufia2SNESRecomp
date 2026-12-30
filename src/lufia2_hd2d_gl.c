@@ -1637,10 +1637,15 @@ static const char kBlitFragment[] =
      * cone, the doorway full, widening into the room and dying out, so \
      * that it breaks the shade along the front wall there, the same to \
      * both sides; up to the opening's height. */ \
+    "  float core = 0.0;\n" \
     "  for (int i = 0; i < u_doors; i++) {\n" \
     "    vec4 dr = u_door[i];\n" \
     "    float back = dr.z - p.z;\n" \
     "    if (back < 0.0) continue;\n" \
+    /* A way out of a cave (its depth below nought) had the light drawn \
+     * on its floor, white: brightest there, the cone round it. */ \
+    "    bool bright = dr.w < 0.0;\n" \
+    "    dr.w = abs(dr.w);\n" \
     "    float in_room = max(back - dr.w, 0.0);\n" \
     "    float mid = (dr.x + dr.y) * 0.5;\n" \
     "    float half_w = (dr.y - dr.x) * 0.5 + in_room * u_door_cone.x;\n" \
@@ -1654,6 +1659,9 @@ static const char kBlitFragment[] =
     "    float facing = sprite ? 1.0 : smoothstep(-0.05, 0.2,\n" \
     "        dot(n, to) * inversesqrt(max(dot(to, to), 1e-4)));\n" \
     "    if (back < dr.w) facing = sprite ? 1.0 : max(facing, n.y);\n" \
+    "    if (bright)\n" \
+    "      core += (sprite ? 0.15 : max(n.y, 0.0)) * cone * up *\n" \
+    "              (1.0 - smoothstep(-dr.w * 0.5, 24.0, back - dr.w));\n" \
     "    light += u_door_light.rgb * (cone * fade * up * facing);\n" \
     "  }\n" \
     "  vec3 d = u_window_dir;\n" \
@@ -1699,8 +1707,9 @@ static const char kBlitFragment[] =
     "        (flicker(float(i)) * lam / (1.0 + d2 / (reach * reach)));\n" \
     "  }\n" \
     "  float occ = ao ? max(1.0 - u_ao * closeby(p, n), 0.0) : 1.0;\n" \
-    /* Nowhere in a room brighter than in the sun out of doors. */ \
-    "  vec3 f = occ * min(light, vec3(1.04));\n" \
+    /* Nowhere in a room brighter than in the sun out of doors, but on the \
+     * doorstep of a cave's room. */ \
+    "  vec3 f = occ * min(light, vec3(1.04)) + 1.1 * core;\n" \
     "  return f * f;\n" \
     "}\n" \
     /* The light on a face, as a factor on linear colour. n is the face's
@@ -5157,12 +5166,19 @@ static bool TownCastShadows(const Lufia2Hd2dScene *scene, int vertices) {
 /* The texels a tile keeps see-through while it shows the patch's words
  * (the scene's CUT1: the background a lever stone's drawing paints round
  * it, in each look of the lever), eight bytes of a bit per texel; NULL
- * where the scene cuts nothing out. */
+ * where the scene cuts nothing out. An entry with a picture's number in the
+ * column's high bits is for that picture alone, `layer` (a stake with a mesh
+ * for each of its looks); 0 asks for no picture in particular. */
 static const uint8_t *TownCut(const Lufia2Hd2dTown *town, int tx, int ty,
-                              const Lufia2Hd2dTilePatch *patch) {
+                              const Lufia2Hd2dTilePatch *patch,
+                              unsigned layer) {
+    if (layer > 4u)     /* the solid copies follow their own picture */
+        layer -= 4u;
     for (unsigned c = 0; patch && c < town->cut_count; c++) {
         const uint8_t *e = town->cuts + (size_t)c * 16u;
-        if ((e[0] | e[1] << 8) == tx && (e[2] | e[3] << 8) == ty &&
+        const int column = e[0] | e[1] << 8;
+        if ((column == tx ||
+             (layer && column == (tx | (int)(layer << 12)))) && (e[2] | e[3] << 8) == ty &&
             (e[4] | e[5] << 8) == patch->lower_word &&
             (e[6] | e[7] << 8) == patch->upper_word)
             return e + 8;
@@ -5290,14 +5306,15 @@ static void PutTownTiles(const Lufia2Hd2dTown *town, int tx, int ty,
             /* What the scene cuts out of the tile in this look stays see-
              * through in what stands (not in the ground). */
             const uint8_t *cut =
-                k ? TownCut(town, tx + (int)i, ty, patch) : NULL;
+                k ? TownCut(town, tx + (int)i, ty, patch, k) : NULL;
             /* What stands is cut out of the tile whole in this look (a floor
              * switch pressed down): the ground shows all of it, flat. */
             bool sunk = false;
             if (!k && patch) {
                 static const uint8_t all[8] = {255, 255, 255, 255,
                                                255, 255, 255, 255};
-                const uint8_t *out = TownCut(town, tx + (int)i, ty, patch);
+                const uint8_t *out =
+                    TownCut(town, tx + (int)i, ty, patch, 0u);
                 sunk = out && !memcmp(out, all, sizeof all);
             }
             /* A layer the map now leaves empty all over (a bush cut away, a

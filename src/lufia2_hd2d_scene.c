@@ -2511,7 +2511,10 @@ static bool DrawnOver(const Lufia2Hd2dFrame *frame, int wx, int wy) {
  * it, level with the upper floor) is drawn over whoever walks in. In a scene
  * built in 3D that top lies flat, and who stands under it would stand on
  * top of it. So of an actor whose feet are under such a tile, what the game
- * draws the map over is left out, as in its own picture. */
+ * draws the map over is left out, as in its own picture. A hole the game
+ * opens in the floor (maps 42, 43) has such a tile for its front edge: who
+ * goes down in it stands, as far as he shows, at that edge, not up in the
+ * air over the feet that are gone. */
 static void HideUnder(const Lufia2Hd2dFrame *frame, Lufia2Hd2dScene *scene,
                       const Lufia2Hd2dTown *built) {
     const Lufia2Hd2dField *field = &frame->field;
@@ -2521,7 +2524,7 @@ static void HideUnder(const Lufia2Hd2dFrame *frame, Lufia2Hd2dScene *scene,
     const int mx = (field->origin_x + field->map_x) / 8;
     const int my = (field->origin_y + field->map_y) / 8;
     for (unsigned a = 0; a < scene->actor_count; a++) {
-        const Lufia2Hd2dActor *actor = &scene->actor[a];
+        Lufia2Hd2dActor *actor = &scene->actor[a];
         const unsigned group = s_actor_group[a];
         if (group != NO_GROUP && group < frame->sprite_count &&
             frame->sprites[group].priority >= 3)
@@ -2538,15 +2541,24 @@ static void HideUnder(const Lufia2Hd2dFrame *frame, Lufia2Hd2dScene *scene,
             (built->tile_drawn[(size_t)ty * built->tiles_wide + (size_t)tx] &
              0x0eu))
             continue;
+        int last = actor->y0;       /* below the last row that shows */
         for (int y = actor->y0; y < actor->y1; y++)
             for (int x = actor->x0; x < actor->x1; x++) {
                 const int wx = x - field->origin_x, wy = y - field->origin_y;
-                if (wx < 0 || wy < 0 || wx >= wide * 8 || wy >= high * 8 ||
-                    !DrawnOver(frame, wx, wy))
-                    continue;
-                memset(ActorAt(x + actor->picture_dx, y + actor->picture_dy),
-                       0, 4);
+                uint8_t *pixel =
+                    ActorAt(x + actor->picture_dx, y + actor->picture_dy);
+                if (wx >= 0 && wy >= 0 && wx < wide * 8 && wy < high * 8 &&
+                    DrawnOver(frame, wx, wy))
+                    memset(pixel, 0, 4);
+                else if (pixel[3])
+                    last = y + 1;
             }
+        const size_t at = (size_t)(fy >> 3) * (size_t)wide + (size_t)(fx >> 3);
+        const size_t was = (size_t)ty * built->tiles_wide + (size_t)tx;
+        if (!actor->loose && last < actor->foot &&
+            (field->lower[at] != built->tile_lower[was] ||
+             field->upper[at] != built->tile_upper[was]))
+            actor->foot = (int16_t)last;
     }
 }
 
