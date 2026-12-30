@@ -152,6 +152,13 @@ typedef struct Lufia2Hd2dField {
      * other maps. A town built in 3D shows only what is not hidden. */
     const uint8_t *hidden;
     unsigned cells_wide, cells_high;
+    /* While a lever lets the water of a map built in 3D out or in, the game
+     * lays it on the upper layer and scrolls that on its own. The upper
+     * layer's words, over the window, of the water when it is full, level
+     * with the floor; NULL while it stands still. `water_low`: how many
+     * pixels lower than that it is now. */
+    const uint16_t *water;
+    int water_low;
 } Lufia2Hd2dField;
 
 /* One OAM entry, decoded. Battle and the world map take the pixels from the
@@ -429,6 +436,11 @@ typedef struct Lufia2Hd2dGround {
      * from what the PPU holds now, since the words stay as they were. */
     const Lufia2Hd2dTilePatch *moved;
     unsigned moved_count;
+    /* Water on its way up or down (Lufia2Hd2dField's `water`): its picture
+     * over the window, as `upper`, and how far below the floor it is. NULL
+     * while it stands still. */
+    const uint8_t *water;
+    int water_low;
 } Lufia2Hd2dGround;
 
 typedef struct Lufia2Hd2dScene {

@@ -871,6 +871,7 @@ enum {
 
 static uint8_t s_lower[FIELD_PIXELS * 4];
 static uint8_t s_upper[FIELD_PIXELS * 4];
+static uint8_t s_water[FIELD_PIXELS * 4];   /* water on its way up or down */
 static Lufia2Hd2dTilePatch s_patches[LUFIA2_HD2D_TILE_PATCHES +
                                      LUFIA2_HD2D_FLOOD_PATCHES];
 static Lufia2Hd2dTilePatch s_moved[LUFIA2_HD2D_MOVED_PATCHES];
@@ -2326,7 +2327,14 @@ static void BuildField(const Lufia2Hd2dFrame *frame, Lufia2Hd2dScene *scene) {
                     Char(work.upper_chars, frame->vram,
                          field->upper[at] & TILE_NUMBER),
                     field->upper[at], palette, NULL);
+            if (field->water)
+                PutTile(s_water, wide, tx, ty,
+                        Char(work.upper_chars, frame->vram,
+                             field->water[at] & TILE_NUMBER),
+                        field->water[at], palette, NULL);
         }
+    scene->ground.water = field->water ? s_water : NULL;
+    scene->ground.water_low = field->water_low;
 
     /* A map built in 3D: the tiles it shows otherwise than the scene was
      * built from (a door that opened), and those the game has animated
@@ -2394,6 +2402,14 @@ static void BuildField(const Lufia2Hd2dFrame *frame, Lufia2Hd2dScene *scene) {
                             Char(work.upper_chars, frame->vram,
                                  field->upper[at] & TILE_NUMBER),
                             field->upper[at], palette, NULL);
+                    /* The PPU draws a lower tile with priority over an upper
+                     * one without: what a rise of the water leaves under the
+                     * rim of a room and the black outside it (map 0A). */
+                    if ((field->lower[at] & 0x2000u) &&
+                        !(field->upper[at] & 0x2000u))
+                        for (unsigned q = 0; q < 64u; q++)
+                            if (p->lower[q * 4u + 3u])
+                                memset(p->upper + q * 4u, 0, 4);
                     /* It stands: nothing of it on the ground. */
                     if (InUpright(tx, ty))
                         memset(p->upper, 0, sizeof p->upper);

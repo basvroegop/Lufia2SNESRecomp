@@ -865,6 +865,33 @@ static bool InTexture(const Lufia2FieldMap *map, int x, int y) {
                (unsigned)map->width * map->height;
 }
 
+/* Water a lever moves. The game writes it on the upper layer, in a picture
+ * or two, while the lower one takes the walls and floor of the pit; scrolls
+ * the upper layer 32 lines down or up, two pictures a line; and puts the
+ * map right again. At the start of a rise it lies on the upper layer those
+ * 32 lines further down. */
+enum { FIELD_WATER_DEEP = 32 };
+static struct {
+    /* The last picture with the water still: the upper layer's words, their
+     * window, and how low the water stood, 0 or FIELD_WATER_DEEP. */
+    uint16_t calm[LUFIA2_HD2D_FIELD_MAX_HIGH * LUFIA2_HD2D_FIELD_MAX_WIDE];
+    bool known;
+    uint8_t map_id;
+    int map_x, map_y;
+    unsigned wide, high;
+    int stood;
+    /* The upper layer then where the water comes to lie on it, as `full`. */
+    uint16_t before[LUFIA2_HD2D_FIELD_MAX_HIGH * LUFIA2_HD2D_FIELD_MAX_WIDE];
+    uint16_t full[LUFIA2_HD2D_FIELD_MAX_HIGH * LUFIA2_HD2D_FIELD_MAX_WIDE];
+} s_water;
+
+/* How far below the floor the moving water is, from its layer's scroll. */
+static int WaterLow(const Ppu *ppu) {
+    const int low = s_water.stood +
+                    (int16_t)(uint16_t)(ppu->vScroll[1] - ppu->vScroll[0]);
+    return low < 0 ? 0 : low > FIELD_WATER_DEEP ? FIELD_WATER_DEEP : low;
+}
+
 /* `sinking`: the game scrolls the water's layer on its own while a lever
  * lets it out or in, at full brightness and for a second or two. */
 static bool HoldField(const Ppu *ppu, const uint8_t *wram,
@@ -899,6 +926,9 @@ static bool HoldField(const Ppu *ppu, const uint8_t *wram,
     frame->field.map_y += moved_y;
     frame->field.origin_x -= moved_x;
     frame->field.origin_y -= moved_y;
+    if (frame->field.water && ppu->vScroll[1] != ppu->vScroll[0])
+        s_field_shown.field.water_low = frame->field.water_low =
+            WaterLow(ppu);
     s_field_shown.holding = true;
     DecodeFieldSprites(ppu, wram, &map,
                        Lufia2Hd2dTownFor(frame->field.map_id) != NULL, frame);
@@ -913,6 +943,73 @@ static bool Floods(void) {
     const Lufia2Hd2dTown *town = s_field_shown.valid
         ? Lufia2Hd2dTownFor(s_field_shown.field.map_id) : NULL;
     return town && town->flood_count;
+}
+
+/* Takes moving water off the field's upper layer, which shows what lay there
+ * before (over the pit: what the scene was built with), and hands it over on
+ * its own (`water`). */
+static void FindWater(Lufia2Hd2dField *field) {
+    const Lufia2Hd2dTown *town = Lufia2Hd2dTownFor(field->map_id);
+    field->water = NULL;
+    field->water_low = 0;
+    if (!town || !town->flood_count || !town->tile_upper) {
+        s_water.known = false;
+        return;
+    }
+    const int x0 = (field->origin_x + field->map_x) / 8;
+    const int y0 = (field->origin_y + field->map_y) / 8;
+    const size_t tiles = (size_t)field->tiles_wide * field->tiles_high;
+    unsigned pit = 0, wet = 0;
+    for (size_t at = 0; at < tiles; at++) {
+        const int x = x0 + (int)(at % field->tiles_wide);
+        const int y = y0 + (int)(at / field->tiles_wide);
+        if (x < 0 || y < 0 || !Lufia2Hd2dTownFloods(town, x, y))
+            continue;
+        pit++;
+        wet += s_field_upper[at] !=
+               town->tile_upper[(size_t)y * town->tiles_wide + (size_t)x];
+    }
+    if (wet * 2u <= pit) {
+        /* It stands still. Full, once the rock of a pit's wall is gone. */
+        const uint16_t *b = town->floods;
+        bool full = false;
+        for (int y = b[5]; y < b[7]; y++)
+            for (int x = b[4]; x < b[6]; x++) {
+                const size_t t = (size_t)y * town->tiles_wide + (size_t)x;
+                full |= Lufia2FieldMapTile(0, x, y) != town->tile_upper[t] ||
+                        Lufia2FieldMapTile(1, x, y) != town->tile_lower[t];
+            }
+        memcpy(s_water.calm, s_field_upper, tiles * sizeof s_water.calm[0]);
+        s_water.known = pit != 0;
+        s_water.map_id = field->map_id;
+        s_water.map_x = field->map_x;
+        s_water.map_y = field->map_y;
+        s_water.wide = field->tiles_wide;
+        s_water.high = field->tiles_high;
+        s_water.stood = full ? 0 : FIELD_WATER_DEEP;
+        for (size_t at = 0; at < tiles; at++)
+            s_water.before[at] = Lufia2FieldMapTile(
+                0, x0 + (int)(at % field->tiles_wide),
+                y0 + (int)(at / field->tiles_wide) + s_water.stood / 8);
+        return;
+    }
+    if (!s_water.known || s_water.map_id != field->map_id ||
+        s_water.map_x != field->map_x || s_water.map_y != field->map_y ||
+        s_water.wide != field->tiles_wide || s_water.high != field->tiles_high)
+        return;
+    for (size_t at = 0; at < tiles; at++) {
+        const int x = x0 + (int)(at % field->tiles_wide);
+        const int y = y0 + (int)(at / field->tiles_wide);
+        const bool in = x >= 0 && y >= 0 && Lufia2Hd2dTownFloods(town, x, y);
+        /* What did not change is no water (a plank on the bank). */
+        const uint16_t word = Lufia2FieldMapTile(0, x, y + s_water.stood / 8);
+        s_water.full[at] = in && word != s_water.before[at] ? word : 0u;
+        s_field_upper[at] =
+            in ? town->tile_upper[(size_t)y * town->tiles_wide + (size_t)x]
+               : s_water.calm[at];
+    }
+    field->water = s_water.full;
+    field->water_low = s_water.stood;
 }
 
 /* The map around the picture, or false when this frame is not a plain
@@ -1040,6 +1137,7 @@ static bool CaptureField(const Ppu *ppu, const uint8_t *wram,
         field->cells_wide = map.width;
         field->cells_high = map.height;
     }
+    FindWater(field);
     s_field_shown.valid = true;
     s_field_shown.serial = serial;
     s_field_shown.generation = Lufia2MapLoadGeneration();

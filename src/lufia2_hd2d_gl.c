@@ -214,6 +214,8 @@ enum {
      * shows) after those; bit i: box i is full. */ \
     unsigned town_flood_first; \
     uint64_t town_flooded; \
+    bool town_water_moves;      /* all channels, at town_water_y */ \
+    float town_water_y; \
     /* Per tile of the town, the words of what its pictures show (as built, \
      * or drawn anew by PatchTown), the frame a patch last asked for it, and \
      * whether it has been drawn anew at all. */ \
@@ -4069,6 +4071,14 @@ static bool TownScissor(const TownMat *mvp, const float box[6], int size,
     return true;
 }
 
+/* Water on its way up or down, in every channel at once. Only what one sees
+ * of it: it throws no shadow. */
+static void DrawMovingWater(const Lufia2Hd2dTown *town) {
+    if (s_gl.town_water_moves)
+        glDrawArrays(GL_TRIANGLES, (GLint)s_gl.town_flood_first,
+                     (GLsizei)(town->flood_count * TOWN_FLOOD_VERTICES));
+}
+
 /* The channels that are full now, level with the floor. */
 static void DrawFloods(const Lufia2Hd2dTown *town) {
     for (unsigned i = 0; i < town->flood_count; i++)
@@ -4363,6 +4373,8 @@ static bool StartTown(const Lufia2Hd2dTown *town) {
      * it lies there. */
     s_gl.town_flood_first = s_gl.town_cast_first + s_gl.town_cast_count;
     s_gl.town_flooded = 0;
+    s_gl.town_water_moves = false;
+    s_gl.town_water_y = 0.0f;
     for (unsigned i = 0; i < town->flood_count; i++) {
         const uint16_t *b = town->floods + (size_t)i * LUFIA2_HD2D_TOWN_FLOOD;
         static const int kOrder[6] = {0, 1, 2, 0, 2, 3};
@@ -5121,8 +5133,14 @@ static void PutTownTiles(const Lufia2Hd2dTown *town, int tx, int ty,
         memset(s_gl.town_touched + (size_t)ty * town->tiles_wide + (size_t)tx,
                1, count);
     uint8_t whole[TOWN_RUN];
+    bool pit[TOWN_RUN];
     unsigned first = 8u, last = 0u;
     for (unsigned i = 0; i < count; i++) {
+        pit[i] = patches[i] && town->flood_count &&
+                 patches[i]->upper_word !=
+                     town->tile_upper[(size_t)ty * town->tiles_wide +
+                                      (size_t)tx + i] &&
+                 Lufia2Hd2dTownFloods(town, tx + (int)i, ty);
         whole[i] = TownWhole(town, (size_t)tx + i, (size_t)ty);
         for (unsigned k = 0; k < town->textures && k < 8u; k++)
             if (((drawn[i] | whole[i]) >> k) & 1u) {
@@ -5183,7 +5201,12 @@ static void PutTownTiles(const Lufia2Hd2dTown *town, int tx, int ty,
                         const uint8_t *low = patch->lower + (y * 8u + x) * 4u;
                         const uint8_t *up = patch->upper + (y * 8u + x) * 4u;
                         switch ((whole[i] >> k) & 1u ? 4u : k) {
-                        case 1: px = low; break;
+                        case 1:
+                            /* The floor of a pit whose water comes or goes:
+                             * the game blends the last of it in with tiles
+                             * of the upper layer. */
+                            px = up[3] && pit[i] ? up : low;
+                            break;
                         case 2: px = up; break;
                         case 3: px = up[3] ? up : low; break;
                         case 0:
@@ -5643,6 +5666,63 @@ static bool TownSinks(const Lufia2Hd2dTown *town, const Lufia2Hd2dScene *scene,
  * tile stays, and a picture drawn from the frame the scene was built at is
  * what was built. Only the window the game draws is known; a tile outside
  * it keeps what it last showed. */
+/* How high the flood quads lie: 0 level with the floor. */
+static void PutWaterAt(const Lufia2Hd2dTown *town, float y) {
+    if (s_gl.town_water_y == y)
+        return;
+    s_gl.town_water_y = y;
+    const size_t stride = LUFIA2_HD2D_TOWN_FLOATS * sizeof(float);
+    glBindBuffer(GL_ARRAY_BUFFER, s_gl.town_vbo);
+    for (unsigned k = 0; k < town->flood_count * TOWN_FLOOD_VERTICES; k++)
+        glBufferSubData(GL_ARRAY_BUFFER,
+                        (GLintptr)((s_gl.town_flood_first + k) * stride +
+                                   sizeof(float)),
+                        sizeof y, &y);
+}
+
+/* Water a lever moves: its picture over the channels, and the quads as low
+ * as it is. The rest of the pit is patched as any tile. Once it stands
+ * still again, before the tiles are looked at, every tile of a
+ * channel is drawn anew. */
+static void EndMovingWater(const Lufia2Hd2dTown *town) {
+    if (!s_gl.town_water_moves)
+        return;
+    s_gl.town_water_moves = false;
+    PutWaterAt(town, 0.0f);
+    for (unsigned i = 0; i < town->flood_count; i++) {
+        const uint16_t *b = town->floods + (size_t)i * LUFIA2_HD2D_TOWN_FLOOD;
+        for (unsigned y = b[1]; y < b[3]; y++)
+            for (unsigned x = b[0]; x < b[2]; x++)
+                s_gl.town_shown[(size_t)y * town->tiles_wide + x] = ~0u;
+    }
+}
+
+static void MoveWater(const Lufia2Hd2dTown *town,
+                      const Lufia2Hd2dGround *ground) {
+    s_gl.town_water_moves = true;
+    /* Just over the floor of the pit at its lowest. */
+    PutWaterAt(town, 0.3f - (float)ground->water_low);
+    const int x0 = (ground->origin_x + ground->map_x) / 8;
+    const int y0 = (ground->origin_y + ground->map_y) / 8;
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, (GLint)ground->tiles_wide * 8);
+    for (unsigned i = 0; i < town->flood_count; i++) {
+        const uint16_t *b = town->floods + (size_t)i * LUFIA2_HD2D_TOWN_FLOOD;
+        const int xa = b[0] > x0 ? b[0] : x0, ya = b[1] > y0 ? b[1] : y0;
+        const int xe = x0 + (int)ground->tiles_wide;
+        const int ye = y0 + (int)ground->tiles_high;
+        const int xb = b[2] < xe ? b[2] : xe, yb = b[3] < ye ? b[3] : ye;
+        if (xa >= xb || ya >= yb)
+            continue;
+        glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, xa * 8, ya * 8, 4,
+                        (xb - xa) * 8, (yb - ya) * 8, 1, GL_RGBA,
+                        GL_UNSIGNED_BYTE,
+                        ground->water + ((size_t)(ya - y0) * 8u *
+                                             ground->tiles_wide * 8u +
+                                         (size_t)(xa - x0) * 8u) * 4u);
+    }
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+}
+
 static void PatchTown(const Lufia2Hd2dTown *town,
                       const Lufia2Hd2dGround *ground) {
     if (!town->tile_lower || !s_gl.town_atlas)
@@ -5672,6 +5752,8 @@ static void PatchTown(const Lufia2Hd2dTown *town,
         s_gl.town_patch_frame = 0;
     }
     const uint32_t frame = ++s_gl.town_patch_frame;
+    if (!ground->water)
+        EndMovingWater(town);
     /* In a town's first picture its depth maps, made as it was built, take
      * whatever the game shows otherwise. */
     const bool fresh = s_gl.town_fresh;
@@ -5746,7 +5828,9 @@ static void PatchTown(const Lufia2Hd2dTown *town,
     /* A channel is full while the map shows its rock as water. */
     if (town->flood_count) {
         uint64_t full = 0;
-        for (unsigned i = 0; i < town->flood_count; i++) {
+        if (ground->water)
+            MoveWater(town, ground);
+        for (unsigned i = 0; !ground->water && i < town->flood_count; i++) {
             const uint16_t *b =
                 town->floods + (size_t)i * LUFIA2_HD2D_TOWN_FLOOD;
             for (unsigned y = b[5]; y < b[7]; y++)
@@ -6254,6 +6338,7 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
     glBindVertexArray(s_gl.town_vao);
     glDrawArrays(GL_TRIANGLES, 0, (GLsizei)s_gl.town_surface_from);
     DrawFloods(town);
+    DrawMovingWater(town);
     if (!plain && !room)
         glDrawArrays(GL_TRIANGLES, (GLint)s_gl.town_vertices,
                      TOWN_FAR_VERTICES);
