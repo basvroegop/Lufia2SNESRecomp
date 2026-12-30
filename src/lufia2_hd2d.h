@@ -274,6 +274,8 @@ typedef struct Lufia2Hd2dActor {
     bool loose;
     bool jumps;                  /* in the air: a jump over or off a ledge */
     int16_t place;               /* with an owner: the row its place ends on */
+    uint8_t pillar;              /* a pillar one pushes, given its depth: 1
+                                    with a round shaft, 2 square all over */
 } Lufia2Hd2dActor;
 
 /* One tile of one layer of a field that stands: part of an object drawn for

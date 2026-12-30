@@ -2225,6 +2225,45 @@ static bool InUpright(unsigned tx, unsigned ty) {
     return false;
 }
 
+/* The picture of the pillar last seen standing, and of which map: while it
+ * is pushed the game draws it as a sprite, told by this. */
+enum { PILLAR_WIDE = 16, PILLAR_HIGH = 32 };
+static uint8_t s_pillar[PILLAR_HIGH][PILLAR_WIDE][4];
+static int s_pillar_map = -1;
+static uint8_t s_pillar_kind;
+
+static void FindPushedPillar(const Lufia2Hd2dFrame *frame,
+                             Lufia2Hd2dScene *scene) {
+    if (s_pillar_map != frame->field.map_id || !frame->brightness)
+        return;
+    for (unsigned i = 0; i < scene->actor_count; i++) {
+        Lufia2Hd2dActor *actor = &scene->actor[i];
+        const int x0 = (actor->x0 + actor->x1 - PILLAR_WIDE) / 2;
+        const int y0 = actor->y1 - PILLAR_HIGH;
+        if (actor->pillar || actor->x1 - actor->x0 < PILLAR_WIDE - 2 ||
+            actor->x1 - actor->x0 > PILLAR_WIDE ||
+            actor->y1 - actor->y0 < PILLAR_HIGH - 2 ||
+            actor->y1 - actor->y0 > PILLAR_HIGH)
+            continue;
+        unsigned same = 0, all = 0;
+        for (int y = actor->y0; y < actor->y1; y++)
+            for (int x = actor->x0; x < actor->x1; x++) {
+                const uint8_t *was = s_pillar[y - y0][x - x0];
+                const uint8_t *is = ActorAt(x + actor->picture_dx,
+                                            y + actor->picture_dy);
+                if (!was[3])
+                    continue;
+                all++;
+                bool near = is[3] != 0;
+                for (int c = 0; near && c < 3; c++)
+                    near = abs(is[c] - was[c] * frame->brightness / 15) <= 24;
+                same += near;
+            }
+        if (all && same * 5u >= all * 4u)
+            actor->pillar = s_pillar_kind;
+    }
+}
+
 /* Each of them stands as an actor does, its pixels in the strip below the
  * picture from column `strip_x` on, at the brightness sprites have. */
 static void StandUprights(const Lufia2Hd2dFrame *frame,
@@ -2263,6 +2302,19 @@ static void StandUprights(const Lufia2Hd2dFrame *frame,
         AddActor(scene, LUFIA2_HD2D_ACTOR_HERO, tight);
         scene->actor[added].picture_dx = (int16_t)(strip_x - x0);
         scene->actor[added].picture_dy = (int16_t)(strip_y - y0);
+        if (wide == PILLAR_WIDE && high == PILLAR_HIGH &&
+            tight.x1 - tight.x0 == wide && tight.y1 - tight.y0 == high) {
+            for (int y = 0; y < high; y++)
+                memcpy(s_pillar[y],
+                       s_upper + (((size_t)s_upright[i].ty * 8u + (size_t)y) *
+                                      field->tiles_wide * 8u +
+                                  (size_t)s_upright[i].tx * 8u) * 4u,
+                       sizeof s_pillar[y]);
+            s_pillar_map = field->map_id;
+            /* The one with legs, the ground between them, is no round one. */
+            s_pillar_kind = s_pillar[PILLAR_HIGH - 2][PILLAR_WIDE / 2][3] ? 1 : 2;
+            scene->actor[added].pillar = s_pillar_kind;
+        }
         strip_x += wide + 1;
     }
 }
@@ -2577,6 +2629,7 @@ static void BuildField(const Lufia2Hd2dFrame *frame, Lufia2Hd2dScene *scene) {
     if (town) {
         const int free_x = DrawApart(frame, scene);
         StandUprights(frame, scene, free_x);
+        FindPushedPillar(frame, scene);
         HideUnder(frame, scene, Lufia2Hd2dTownFor(field->map_id));
     }
 }

@@ -1603,6 +1603,13 @@ static const char kBlitFragment[] =
     "      if (sprite && sun < 1.0)\n" \
     "        sun = max(sun, sunlit(p - vec3(0.0, 0.0, FRONT_SHADE),\n" \
     "                              vec3(0.0, 0.0, 1.0)));\n" \
+    /* Of a front wall two floors high (map 1B) the shade is twice as long, \
+     * and what lies behind may be a floor higher: seen from that floor. Not \
+     * of a wall at the side, whose shade ends a step to the right. */ \
+    "      if (sprite && sun < 1.0 &&\n" \
+    "          sunlit(p + vec3(FRONT_SHADE, 0.0, 0.0), vec3(0.0, 0.0, 1.0)) < 0.5)\n" \
+    "        sun = max(sun, sunlit(p + vec3(0.0, 36.0, -FRONT_SHADE),\n" \
+    "                              vec3(0.0, 0.0, 1.0)));\n" \
     "      light += u_room_key * (reach * sun);\n" \
     "    }\n" \
     "  }\n" \
@@ -2009,6 +2016,8 @@ static const char kTownActorFragment[] =
     "  vec3 lin = rgb * rgb;\n"
     "  if (u_plain < 0.5)\n"
     "    lin *= sunshine(v_wp, vec3(0.0, 0.0, 1.0), true, false);\n"
+    /* A pillar's faces that look aside: a shade darker. */
+    "  lin *= 1.0 - v_a.z;\n"
     "  o_colour = town_finish(lin, v_wp);\n"
     "}\n";
 
@@ -5718,6 +5727,90 @@ static bool TownSinks(const Lufia2Hd2dTown *town, const Lufia2Hd2dScene *scene,
     return kept[who].sinks;
 }
 
+/* A pillar one pushes (user, 2026-12-30: "B: vierkant plat bovenop"): its
+ * drawing, 16 x 32, folded round a body, every drawn point on its own line
+ * of sight from the game's eye: the dark square (rows 0-11) flat on top, the
+ * head's front, a round shaft and a square foot. `at`: picture column of its
+ * left edge, its foot in the world; `pic`: where column and row 0 are. */
+enum { PILLAR_QUADS = 64, MAX_PILLARS = 8, PILLAR_SHAFT = 6,
+       PILLAR_SIDES = 8 };
+
+static float *PillarQuad(float *out, const float p[4][3], const float uv[4][2],
+                         const float pic[2], const float clip[4],
+                         float shade) {
+    float a[4][4];
+    for (int c = 0; c < 4; c++) {
+        a[c][0] = pic[0] + uv[c][0];
+        a[c][1] = pic[1] + uv[c][1];
+        a[c][2] = shade;
+        a[c][3] = 0.0f;
+    }
+    return PutQuad(out, p, a, clip);
+}
+
+static float *PutPillar(float *out, const float at[3], const float pic[2],
+                        bool square) {
+    static const float kDeep = 11.0f, kStone[2] = {13.5f, 10.5f};
+    const float clip[4] = {pic[0] + 0.5f, pic[1] + 0.5f, pic[0] + 15.5f,
+                           pic[1] + 31.5f};
+    /* The foot and the head: a front, two sides, a top. */
+    const float kBox[2][2] = {{0.0f, square ? 16.0f : 5.0f}, {16.0f, 21.0f}};
+    for (int b = 0; b < 2; b++) {
+        const float y0 = kBox[b][0], y1 = kBox[b][1];
+        for (int f = 0; f < 4; f++) {
+            float p[4][3], uv[4][2];
+            for (int c = 0; c < 4; c++) {
+                const float s = (float)(c & 1), t = (float)(c >> 1);
+                const float y = f == 3 ? y1 : y1 + (y0 - y1) * t;
+                float x, z;
+                if (f == 0)
+                    x = 16.0f * s, z = 0.0f;
+                else if (f == 3)
+                    x = 16.0f * s, z = -kDeep * (1.0f - t);
+                else
+                    x = f == 1 ? 0.0f : 16.0f, z = -kDeep * (1.0f - s);
+                p[c][0] = at[0] + x;
+                p[c][1] = at[1] + y;
+                p[c][2] = at[2] + z;
+                uv[c][0] = f == 0 || f == 3 ? x
+                           : 2.5f + (square && b == 0 ? 3.0f : 11.0f) * s;
+                uv[c][1] = f == 3 ? 32.0f + z - y : 32.0f - y;
+                if (f == 3 && b == 0)
+                    uv[c][0] = kStone[0], uv[c][1] = kStone[1];
+            }
+            out = PillarQuad(out, p, uv, pic, clip,
+                             f == 1 || f == 2 ? 0.35f : 0.0f);
+        }
+    }
+    if (square)
+        return out;
+    /* The shaft's front half: height, half its width, half its depth. */
+    static const float kShaft[PILLAR_SHAFT][3] = {
+        {16.0f, 6.0f, 4.0f}, {14.5f, 5.4f, 3.5f}, {10.0f, 5.4f, 3.5f},
+        {8.0f, 6.2f, 4.3f},  {6.5f, 7.2f, 5.1f},  {5.0f, 7.4f, 5.3f}};
+    for (int r = 0; r + 1 < PILLAR_SHAFT; r++)
+        for (int k = 0; k < PILLAR_SIDES; k++) {
+            float p[4][3], uv[4][2];
+            const float middle =
+                ((float)k + 0.5f) / PILLAR_SIDES * kTownPi - kTownPi * 0.5f;
+            for (int c = 0; c < 4; c++) {
+                const float *ring = kShaft[r + (c >> 1)];
+                const float turn = (float)(k + (c & 1)) / PILLAR_SIDES *
+                                       kTownPi - kTownPi * 0.5f;
+                const float x = 8.0f + ring[1] * sinf(turn);
+                const float z = -kDeep * 0.5f + ring[2] * cosf(turn);
+                p[c][0] = at[0] + x;
+                p[c][1] = at[1] + ring[0];
+                p[c][2] = at[2] + z;
+                uv[c][0] = fminf(fmaxf(x, 1.5f), 14.5f);
+                uv[c][1] = 32.0f + z - ring[0];
+            }
+            out = PillarQuad(out, p, uv, pic, clip,
+                             0.35f * (1.0f - cosf(middle)));
+        }
+    return out;
+}
+
 /* The map shows a tile otherwise than the town was built from: a door
  * opens, a chest, grass the game draws its own way. The town's pictures
  * follow, and go back to what was built once the map shows that again.
@@ -6180,11 +6273,15 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
      * height, so that seen as the game sees it it is its own picture.
      * For their shadows the same sprites turn round their feet to face the
      * sun, into the reflections' room, which a town does not use. */
-    int actor_vertices, contact_vertices;
+    int actor_vertices, contact_vertices, pillar_vertices;
+    static float pillars[MAX_PILLARS * PILLAR_QUADS * QUAD_VERTICES *
+                         QUAD_FLOATS];
     bool sprites_cast = false;
     static float contacts[MAX_QUADS * QUAD_VERTICES * QUAD_FLOATS];
     {
         float *out = s_batches.actors, *cast = s_batches.reflections;
+        float *pillar = pillars;
+        unsigned pillar_count = 0;
         float *contact = contacts;
         const float east = (float)ground->map_x;
         const float south = (float)ground->map_y;
@@ -6302,7 +6399,19 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
                         }
                 }
             }
-            out = PutQuad(out, corner, a, clip);
+            if (actor->pillar && pillar_count < MAX_PILLARS) {
+                const float at[3] = {pivot - 8.0f, raised,
+                                     south + foot + raised};
+                const float pic[2] = {(x0 + x1) * 0.5f - 8.0f + dx,
+                                      y1 - 32.0f + dy};
+                pillar = PutPillar(pillar, at, pic, actor->pillar == 2);
+                pillar_count++;
+                /* Lower than its picture is. */
+                for (int c = 0; c < 4; c++)
+                    turned[c][1] = stand + (turned[c][1] - stand) * 0.66f;
+            } else {
+                out = PutQuad(out, corner, a, clip);
+            }
             cast = PutQuad(cast, turned, a, clip);
             /* An ellipse on the ground round the feet, about the size of
              * the one the artist drew under them (which is taken out), lifted
@@ -6323,9 +6432,11 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
             contact = PutQuad(contact, flat, e, dark);
         }
         actor_vertices = (int)((out - s_batches.actors) / QUAD_FLOATS);
+        pillar_vertices = (int)((pillar - pillars) / QUAD_FLOATS);
         contact_vertices = (int)((contact - contacts) / QUAD_FLOATS);
         if (!plain && (!room || s_gl.town_key))
-            sprites_cast = TownCastShadows(scene, actor_vertices);
+            sprites_cast = TownCastShadows(
+                scene, (int)((cast - s_batches.reflections) / QUAD_FLOATS));
     }
 
     glBindFramebuffer(GL_FRAMEBUFFER, s_gl.scene_back.framebuffer);
@@ -6442,7 +6553,7 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
     }
 
     /* The sprites, drawn after the town. */
-    if (actor_vertices) {
+    if (actor_vertices || pillar_vertices) {
         glDisable(GL_CULL_FACE);
         glUseProgram(s_gl.town_actor.id);
         SetTownLight(&s_gl.town_actor, &mvp, eye, haze, focus, lit, plain,
@@ -6452,6 +6563,7 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
         Set1i(&s_gl.town_actor, "u_actors", 0);
         SetCast(&s_gl.town_actor, scene);
         DrawBatch(&s_gl.town_actor, s_batches.actors, actor_vertices);
+        DrawBatch(&s_gl.town_actor, pillars, pillar_vertices);
     }
 
     glDisable(GL_CULL_FACE);
