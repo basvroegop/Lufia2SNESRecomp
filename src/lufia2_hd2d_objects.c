@@ -45,6 +45,10 @@ void Lufia2Hd2dObjectsSetDirectory(const char *directory) {
         snprintf(s_directory, sizeof s_directory, "%s", directory);
 }
 
+const char *Lufia2Hd2dObjectsDirectory(void) {
+    return s_directory;
+}
+
 static Mark *FindMark(Reader *reader, unsigned x, unsigned y) {
     for (size_t i = 0; i < reader->mark_count; i++)
         if (reader->marks[i].x == x && reader->marks[i].y == y)

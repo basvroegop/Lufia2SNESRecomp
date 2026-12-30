@@ -3988,8 +3988,7 @@ static void GiveDepth(GLuint *texture, bool compare);
  * when it is first drawn in, which takes longer than a frame. Only where
  * there are towns to be shown. */
 static void MakeDepths(void) {
-    const char *scenes = getenv("LUFIA2_HD2D_TOWN3D");
-    if (!scenes || !*scenes)
+    if (!Lufia2Hd2dTownWanted())
         return;
     GLuint framebuffer, made[4];
     glGenFramebuffers(1, &framebuffer);

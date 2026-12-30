@@ -77,6 +77,7 @@
 #include "lufia2_battle_widescreen.h"
 #include "lufia2_dev_script.h"
 #include "lufia2_hd2d.h"
+#include "lufia2_hd2d_model.h"
 #include "lufia2_hd2d_objects.h"
 #include "lufia2_hd2d_present.h"
 #include "lufia2_hd2d_town.h"
@@ -3583,6 +3584,7 @@ int main(int argc, char **argv) {
         Lufia2UiAssetsDestroy(&rom_panel);
     }
     Lufia2IntroMode7WorldInit(rom_data, rom_size);
+    Lufia2Hd2dModelSetRom(rom_data, rom_size);
     InitPresentationOverrides(rom_data, rom_size);
     if (!Lufia2MapNamesInit(rom_data, rom_size) && !japanese)
         fprintf(stderr, "[savestate] map names unavailable; ids only.\n");
@@ -3998,8 +4000,8 @@ int main(int argc, char **argv) {
     }
 
     snes_free(snes);
+    ShutdownDesktop();           /* ends the thread that reads the ROM */
     free(rom_data);
-    ShutdownDesktop();
 
     return g_fail ? 1 : 0;
 }

@@ -40,8 +40,9 @@ static bool ResourceLocate(const uint8_t *rom, size_t rom_size,
     if (resource_id + 1u < LUFIA2_RESOURCE_COUNT &&
         !ResourcePointer(rom, rom_size, resource_id + 1u, &end))
         return false;
+    /* A language with longer text has moved some resources to the end. */
     if (start > end)
-        return false;
+        end = rom_size;
 
     *start_out = start;
     *end_out = end;

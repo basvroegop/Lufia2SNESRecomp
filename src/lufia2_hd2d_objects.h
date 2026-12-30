@@ -103,6 +103,7 @@ typedef struct Lufia2Hd2dObjects {
 /* Where the files are when LUFIA2_HD2D_OBJECTS does not say; `assets/hd2d`
  * under the working directory until this is called. */
 void Lufia2Hd2dObjectsSetDirectory(const char *directory);
+const char *Lufia2Hd2dObjectsDirectory(void);
 
 /* The objects drawn for a map, or NULL when it has none. The answer stays
  * valid until the next call. */

@@ -353,11 +353,29 @@ kaarten" to every other map.
 
 A town can also be shown as a real 3D model instead of the game's picture.
 The model is built outside the game from the map and its object file (the
-tools are not in this repository yet) and holds the map's own tiles as
-textures, so it is ROM-derived and never goes into the repository. The game
-looks for `map_XX.l2t3`, `XX` being the map number in hexadecimal, in the
-folder `LUFIA2_HD2D_TOWN3D` names. A map without such a file, and every cave,
-keeps the look described above. The file is read again when it changes.
+builder is not in this repository yet). There are two kinds of file, `XX` being
+the map number in hexadecimal:
+
+- `assets/hd2d/map_XX.l2m`, the model that comes with the game. It holds the
+  mesh and, for each tile of its textures, a recipe: which tile of the map
+  goes there and which of its pixels. It holds none of the game's graphics
+  and only few of its tile numbers (where a tile stands that the map itself
+  does not have in that place). The game follows the recipes with the player's
+  own ROM (`src/lufia2_hd2d_model.c`, where the format is described), on the
+  thread that prepares scenes ahead; it takes well under a fifth of a second.
+- `map_XX.l2t3`, a scene: what the builder writes and what comes out of a
+  model, with the map's tiles as textures. It is ROM-derived and never goes
+  into the repository. While working on a map, the scenes in the folder
+  `LUFIA2_HD2D_TOWN3D` names go before the models.
+
+`tools/hd2d_town/pack_town.py <rom> <map_XX.l2t3> <map_XX.l2m>` turns a scene
+into a model, from which the game gets the same scene byte for byte.
+
+A model belongs to one layout of its map. The US and the Dutch ROM
+share it; the other languages have not been tried. When a changed ROM has the map laid out another way, the game says
+so on stderr and shows that map without 3D; new graphics or colours on the same
+layout simply show up in the model. A map without a file keeps the look
+described above. The file is read again when it changes.
 
 A map of rooms, such as the houses of a town, can have a model too. Only the
 room the party is in is drawn: the game marks every other room's cells as
@@ -522,14 +540,14 @@ can be compared while playing; `F8` alone does the same for towns.
 
 | Variable | |
 |---|---|
-| `LUFIA2_HD2D_TOWN3D` | folder with the `map_XX.l2t3` files |
+| `LUFIA2_HD2D_TOWN3D` | folder with `map_XX.l2t3` files, which go before the models in `assets/hd2d`; `0` shows no map in 3D |
 | `LUFIA2_HD2D_TOWN3D_CAMERA` | `pitch,fov,zoom,upright`, default `40,30,1,1`: tilt and field of view in degrees, a zoom factor, and how upright the sprites stand (0 flat, 1 straight up) |
 | `LUFIA2_HD2D_TOWN3D_SUN` | `azimuth,height` in degrees, default `225,45`: where the sun stands, read when the town is loaded |
 | `LUFIA2_HD2D_ROOM_LIGHT` | `ambient,window,fire,reach,glow,glowreach`, default `0.8,0.3,0.3,44,0.5,48`: the light all over a room, how much more a window and a fire give, how far a fire reaches (map pixels), and how much and how far a window glows into the room |
 | `LUFIA2_HD2D_TOWN3D_VIEW=game` | draw the model in the game's own oblique projection, to check it against the original picture |
 | `LUFIA2_HD2D_TOWN3D_TILES` | set: report on stderr how many tiles are drawn anew (doors, chests) |
 
-The models hold pictures from the ROM, so none are included here.
+The scenes hold pictures from the ROM, so only the models are included here.
 
 ### Sprites in a town built in 3D
 

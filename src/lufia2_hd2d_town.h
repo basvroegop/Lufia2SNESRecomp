@@ -11,10 +11,12 @@
  * into a mesh textured with the map's own tiles: houses with roofs and
  * backs, trees, a canal with water. It is checked against the game: seen
  * through the game's own oblique projection the mesh is the map's picture,
- * pixel for pixel. Such a scene is made from the ROM, so it is never part
- * of the repository; it is looked for, as `map_XX.l2t3` (XX the map number
- * in hex), in the folder `LUFIA2_HD2D_TOWN3D` names. Without one a map is
- * staged as before.
+ * pixel for pixel. Such a scene holds the game's graphics, so it is never
+ * part of the repository. What is, is a model without them, `map_XX.l2m` (XX
+ * the map number in hex) in assets/hd2d, from which the game makes the scene
+ * with the player's own ROM (lufia2_hd2d_model.h). While working on a map its
+ * scene, `map_XX.l2t3` in the folder `LUFIA2_HD2D_TOWN3D` names, goes before
+ * its model. Without either a map is staged as before.
  *
  * Units are map pixels: x east, y up, z south. A point (x, y, z) is drawn
  * by the game at map column x and map row z - y. */
@@ -146,6 +148,9 @@ const Lufia2Hd2dTown *Lufia2Hd2dTownFor(unsigned map_id);
  * renderer, which gets it to the GPU a piece a frame. All on the thread
  * that calls TownFor. */
 void Lufia2Hd2dTownAhead(unsigned map_id);
+
+/* False when LUFIA2_HD2D_TOWN3D is 0: no map in 3D. */
+bool Lufia2Hd2dTownWanted(void);
 const Lufia2Hd2dTown *Lufia2Hd2dTownComing(void);
 
 /* Ends the thread and lets go of every scene. */

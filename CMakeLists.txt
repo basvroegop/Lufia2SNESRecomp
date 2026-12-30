@@ -510,6 +510,7 @@ set(LUFIA2_HOST_SOURCES
     src/lufia2_hd2d.c
     src/lufia2_hd2d_gl.c
     src/lufia2_hd2d_objects.c
+    src/lufia2_hd2d_model.c
     src/lufia2_hd2d_town.c
     src/lufia2_hd2d_shadow.c
     src/lufia2_hd2d_present.c
@@ -791,11 +792,17 @@ if(NOT VITA)
         scripts/tests/hd2d_preview.c
         src/lufia2_hd2d_scene.c src/lufia2_hd2d_gl.c
         src/lufia2_hd2d_objects.c src/lufia2_hd2d_town.c
+        src/lufia2_hd2d_model.c src/lufia2_resource.c
+        lib/lufia2-decomp/src/system/resource_format.c
         src/lufia2_hd2d_shadow.c src/lufia2_dev_script.c)
     target_include_directories(Lufia2Hd2dPreview PRIVATE
-        "${CMAKE_SOURCE_DIR}/src" "${RECOMP_UI_ROOT}/src/third_party")
+        "${CMAKE_SOURCE_DIR}/src" "${CMAKE_SOURCE_DIR}/lib/lufia2-decomp/include"
+        "${RECOMP_UI_ROOT}/src/third_party")
     target_link_libraries(Lufia2Hd2dPreview PRIVATE
         SDL3::SDL3 snesrecomp_platform)
+    if(UNIX)
+        target_link_libraries(Lufia2Hd2dPreview PRIVATE m)
+    endif()
     target_compile_definitions(Lufia2Hd2dPreview PRIVATE SDL_MAIN_HANDLED)
 
     if(EXISTS "${CMAKE_SOURCE_DIR}/tools/battle_ui_preview.c")
@@ -871,7 +878,8 @@ add_custom_command(TARGET Lufia2Recomp POST_BUILD
 )
 
 # What stands on each town's and dungeon's map, drawn in tools/hd2d_editor:
-# tile coordinates only, no graphics.
+# tile coordinates only, no graphics. The 3D models beside it (.l2m) hold none
+# either; tools/hd2d_town/pack_town.py makes them.
 add_custom_command(TARGET Lufia2Recomp POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E make_directory
         "$<TARGET_FILE_DIR:Lufia2Recomp>/assets/hd2d"

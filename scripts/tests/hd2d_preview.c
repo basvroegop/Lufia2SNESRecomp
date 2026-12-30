@@ -16,6 +16,25 @@
 #include "lufia2_hd2d.h"
 #include "lufia2_hd2d_gl.h"
 
+/* The game's, which a frame on its own has no use for: the switch a script may
+ * turn, and the inflating of 3D models, for which there is no ROM here. */
+int stbi_zlib_decode_noheader_buffer(char *output, int capacity,
+                                     const char *input, int size);
+
+void Lufia2Hd2dSetEnabled(Lufia2Hd2dKind kind, bool enabled) {
+    (void)kind;
+    (void)enabled;
+}
+
+int stbi_zlib_decode_noheader_buffer(char *output, int capacity,
+                                     const char *input, int size) {
+    (void)output;
+    (void)capacity;
+    (void)input;
+    (void)size;
+    return -1;
+}
+
 int main(int argc, char **argv) {
     if (argc < 3) {
         fprintf(stderr, "usage: %s <frame.l2hd> <out.png> "

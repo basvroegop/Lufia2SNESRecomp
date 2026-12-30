@@ -63,6 +63,7 @@ Desktop.ini
 # Local tooling, apart from the HD-2D object editor
 /tools/*
 !/tools/hd2d_editor/
+!/tools/hd2d_town/
 
 # User-extracted proprietary game artwork. The loader and metadata are tracked;
 # each user generates the TGA locally from their own game capture.

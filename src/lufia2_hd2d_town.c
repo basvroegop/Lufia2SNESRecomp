@@ -8,7 +8,10 @@
 
 #include <SDL3/SDL.h>
 
-/* The file, as build_town.py writes it, all little-endian:
+#include "lufia2_hd2d_model.h"
+#include "lufia2_hd2d_objects.h"
+
+/* A scene, as build_town.py writes it or a model gives it, all little-endian:
  *
  *   "L2T3", u32 version (1), map id, tiles wide, tiles high, textures;
  *   per texture: u32 width, height, then width * height RGBA bytes;
@@ -159,8 +162,40 @@ static void Forget(Scene *scene) {
     memset(&scene->town, 0, sizeof scene->town);
 }
 
-static bool Read32(FILE *f, uint32_t *out, unsigned count) {
-    return fread(out, sizeof *out, count, f) == count;
+/* A scene's bytes, taken from the front. */
+typedef struct Bytes {
+    const uint8_t *at;
+    size_t left;
+} Bytes;
+
+/* As fread: `count` items of `size` bytes, or none of them. */
+static size_t Take(void *out, size_t size, size_t count, Bytes *from) {
+    if (count > from->left / size)
+        return 0;
+    memcpy(out, from->at, size * count);
+    from->at += size * count;
+    from->left -= size * count;
+    return count;
+}
+
+static bool Take32(Bytes *from, uint32_t *out, unsigned count) {
+    return Take(out, sizeof *out, count, from) == count;
+}
+
+/* The scene in a file, which may hold a model instead (lufia2_hd2d_model.h);
+ * for the caller to free, NULL when it is not to be had. */
+static uint8_t *SceneBytes(const char *path, size_t *size) {
+    size_t held = 0;
+    uint8_t *file = (uint8_t *)SDL_LoadFile(path, &held);
+    uint8_t *bytes = NULL;
+    if (file && held >= 4 && !memcmp(file, "L2M1", 4)) {
+        bytes = Lufia2Hd2dModelScene(file, held, size);
+    } else if (file && (bytes = (uint8_t *)malloc(held ? held : 1)) != NULL) {
+        memcpy(bytes, file, held);
+        *size = held;
+    }
+    SDL_free(file);
+    return bytes;
 }
 
 static bool FindSeen(Scene *scene);
@@ -171,13 +206,15 @@ static void MeasureTiles(Scene *scene);
 static bool Load(Scene *scene) {
     const char *path = scene->path;
     const unsigned map_id = (unsigned)scene->map_id;
-    FILE *f = fopen(path, "rb");
-    if (!f)
+    Bytes left = {0}, *f = &left;
+    uint8_t *bytes = SceneBytes(path, &left.left);
+    if (!bytes)
         return false;
+    left.at = bytes;
     char magic[4];
     uint32_t head[5];
-    bool ok = fread(magic, 1, 4, f) == 4 && !memcmp(magic, "L2T3", 4) &&
-              Read32(f, head, 5) && head[0] == 1 && head[1] == map_id &&
+    bool ok = Take(magic, 1, 4, f) == 4 && !memcmp(magic, "L2T3", 4) &&
+              Take32(f, head, 5) && head[0] == 1 && head[1] == map_id &&
               head[4] > 0 && head[4] <= 16;
     Lufia2Hd2dTown *town = &scene->town;
     if (ok) {
@@ -188,7 +225,7 @@ static bool Load(Scene *scene) {
     }
     for (unsigned i = 0; ok && i < town->textures; i++) {
         uint32_t wh[2];
-        ok = Read32(f, wh, 2) && wh[0] && wh[1] && wh[0] <= 4096 &&
+        ok = Take32(f, wh, 2) && wh[0] && wh[1] && wh[0] <= 4096 &&
              wh[1] <= 4096;
         if (!ok)
             break;
@@ -200,11 +237,12 @@ static bool Load(Scene *scene) {
             ok = scene->texels != NULL;
         }
         ok = ok && wh[0] == town->tex_w && wh[1] == town->tex_h;
-        const size_t bytes = (size_t)wh[0] * wh[1] * 4u;
-        ok = ok && fread(scene->texels + bytes * i, 1, bytes, f) == bytes;
+        const size_t picture = (size_t)wh[0] * wh[1] * 4u;
+        ok = ok && Take(scene->texels + picture * i, 1, picture,
+                        f) == picture;
     }
     uint32_t count = 0;
-    ok = ok && Read32(f, &count, 1) && count && count % 3u == 0 &&
+    ok = ok && Take32(f, &count, 1) && count && count % 3u == 0 &&
          count <= 8u * 1024u * 1024u;
     float *raw = NULL;
     if (ok) {
@@ -213,7 +251,7 @@ static bool Load(Scene *scene) {
         scene->v = (float *)malloc((size_t)count * LUFIA2_HD2D_TOWN_FLOATS *
                                    sizeof(float));
         ok = raw && scene->v &&
-             fread(raw, sizeof(float) * LUFIA2_HD2D_TOWN_FLOATS, count, f) ==
+             Take(raw, sizeof(float) * LUFIA2_HD2D_TOWN_FLOATS, count, f) ==
                  count;
     }
     /* What it is built from, tile by tile, if the builder wrote it: the
@@ -223,17 +261,17 @@ static bool Load(Scene *scene) {
         char tag[4];
         uint32_t dims[2];
         const size_t tiles = (size_t)town->tiles_wide * town->tiles_high;
-        if (fread(tag, 1, 4, f) == 4 && !memcmp(tag, "TIL1", 4) &&
-            Read32(f, dims, 2) && dims[0] == town->tiles_wide &&
+        if (Take(tag, 1, 4, f) == 4 && !memcmp(tag, "TIL1", 4) &&
+            Take32(f, dims, 2) && dims[0] == town->tiles_wide &&
             dims[1] == town->tiles_high && tiles &&
             (size_t)town->tex_w >= (size_t)town->tiles_wide * 8u &&
             (size_t)town->tex_h >= (size_t)town->tiles_high * 8u) {
             scene->tile_words = (uint16_t *)malloc(tiles * 2u * sizeof(uint16_t));
             scene->tile_drawn = (uint8_t *)malloc(tiles);
             if (!scene->tile_words || !scene->tile_drawn ||
-                fread(scene->tile_words, sizeof(uint16_t), tiles * 2u, f) !=
+                Take(scene->tile_words, sizeof(uint16_t), tiles * 2u, f) !=
                     tiles * 2u ||
-                fread(scene->tile_drawn, 1, tiles, f) != tiles) {
+                Take(scene->tile_drawn, 1, tiles, f) != tiles) {
                 free(scene->tile_words);
                 free(scene->tile_drawn);
                 scene->tile_words = NULL;
@@ -247,15 +285,15 @@ static bool Load(Scene *scene) {
          * vertices; a room's doors, DOR1, four floats each; what burns,
          * FIR1, a picture box each. Older games stop at the first chunk they
          * do not know. */
-        while (scene->tile_words && fread(tag, 1, 4, f) == 4) {
+        while (scene->tile_words && Take(tag, 1, 4, f) == 4) {
             uint32_t n = 0;
-            if (!Read32(f, &n, 1) || !n)
+            if (!Take32(f, &n, 1) || !n)
                 break;
             if (!memcmp(tag, "STD1", 4) && n <= 4096u && !scene->stands) {
                 scene->stands = (int16_t *)malloc((size_t)n * 5u *
                                                   sizeof(int16_t));
                 if (scene->stands &&
-                    fread(scene->stands, sizeof(int16_t), (size_t)n * 5u, f) ==
+                    Take(scene->stands, sizeof(int16_t), (size_t)n * 5u, f) ==
                         (size_t)n * 5u) {
                     scene->stand_count = n;
                     continue;
@@ -269,7 +307,7 @@ static bool Load(Scene *scene) {
                 scene->casters = (float *)malloc((size_t)n *
                     LUFIA2_HD2D_TOWN_FLOATS * sizeof(float));
                 if (scene->casters &&
-                    fread(scene->casters, sizeof(float) * LUFIA2_HD2D_TOWN_FLOATS,
+                    Take(scene->casters, sizeof(float) * LUFIA2_HD2D_TOWN_FLOATS,
                           n, f) == n) {
                     scene->cast_count = n;
                     continue;
@@ -281,7 +319,7 @@ static bool Load(Scene *scene) {
             if (!memcmp(tag, "DOR1", 4) && n <= 64u && !scene->doors) {
                 scene->doors = (float *)malloc((size_t)n * 4u * sizeof(float));
                 if (scene->doors &&
-                    fread(scene->doors, sizeof(float) * 4u, n, f) == n) {
+                    Take(scene->doors, sizeof(float) * 4u, n, f) == n) {
                     scene->door_count = n;
                     continue;
                 }
@@ -293,7 +331,7 @@ static bool Load(Scene *scene) {
                 scene->fires = (int16_t *)malloc((size_t)n * 4u *
                                                  sizeof(int16_t));
                 if (scene->fires &&
-                    fread(scene->fires, sizeof(int16_t), (size_t)n * 4u, f) ==
+                    Take(scene->fires, sizeof(int16_t), (size_t)n * 4u, f) ==
                         (size_t)n * 4u) {
                     scene->fire_count = n;
                     continue;
@@ -306,7 +344,7 @@ static bool Load(Scene *scene) {
              * north and south, as the widescreen room data extends it. */
             if (!memcmp(tag, "BND1", 4) && n == 4u) {
                 uint32_t cells[4];
-                if (Read32(f, cells, 4) && cells[0] <= 64u &&
+                if (Take32(f, cells, 4) && cells[0] <= 64u &&
                     cells[1] <= 64u && cells[2] <= 64u && cells[3] <= 64u) {
                     memcpy(scene->band, cells, sizeof cells);
                     continue;
@@ -319,7 +357,7 @@ static bool Load(Scene *scene) {
              * bytes of a bit per texel. */
             if (!memcmp(tag, "CUT1", 4) && n <= 4096u && !scene->cuts) {
                 scene->cuts = (uint8_t *)malloc((size_t)n * 16u);
-                if (scene->cuts && fread(scene->cuts, 16u, n, f) == n) {
+                if (scene->cuts && Take(scene->cuts, 16u, n, f) == n) {
                     scene->cut_count = n;
                     continue;
                 }
@@ -332,7 +370,7 @@ static bool Load(Scene *scene) {
                 scene->uprights = (uint16_t *)malloc((size_t)n * 4u *
                                                      sizeof(uint16_t));
                 bool fits = scene->uprights &&
-                            fread(scene->uprights, sizeof(uint16_t) * 4u, n,
+                            Take(scene->uprights, sizeof(uint16_t) * 4u, n,
                                   f) == n;
                 for (uint32_t i = 0; fits && i < n; i++) {
                     const uint16_t *u = scene->uprights + (size_t)i * 4u;
@@ -351,7 +389,7 @@ static bool Load(Scene *scene) {
             break;
         }
     }
-    fclose(f);
+    free(bytes);
     if (!ok) {
         free(raw);
         Forget(scene);
@@ -514,12 +552,32 @@ static void MeasureTiles(Scene *scene) {
     }
 }
 
-static bool ScenePath(char *path, size_t size, unsigned map_id) {
+/* Where the scenes are looked for: NULL for nowhere but in the models. */
+static const char *Scenes(void) {
     const char *directory = getenv("LUFIA2_HD2D_TOWN3D");
-    if (!directory || !*directory)
+    return directory && *directory ? directory : NULL;
+}
+
+bool Lufia2Hd2dTownWanted(void) {
+    const char *scenes = Scenes();
+    return !scenes || strcmp(scenes, "0") != 0;
+}
+
+/* The file for a map: a scene in the folder named for them, or else the
+ * model that comes with the game. False without either. */
+static bool ScenePath(char *path, size_t size, unsigned map_id) {
+    if (!Lufia2Hd2dTownWanted())
         return false;
-    snprintf(path, size, "%s/map_%02X.l2t3", directory, map_id);
-    return true;
+    struct stat info;
+    const char *scenes = Scenes();
+    if (scenes) {
+        snprintf(path, size, "%s/map_%02X.l2t3", scenes, map_id);
+        if (stat(path, &info) == 0)
+            return true;
+    }
+    snprintf(path, size, "%s/map_%02X.l2m", Lufia2Hd2dObjectsDirectory(),
+             map_id);
+    return stat(path, &info) == 0;
 }
 
 /* ---- the loader's thread -------------------------------------------- */
