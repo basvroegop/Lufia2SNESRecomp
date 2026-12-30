@@ -620,7 +620,7 @@ static void PutFieldSprite(Lufia2Hd2dFrame *frame, Lufia2Hd2dSprite sprite,
  * back for those frames: the tiles of the last frame the map explained,
  * under the same camera, and the sprites as they are. Only while the screen
  * is dimmed or blanked, and the map in the bank is still the one shown. */
-enum { FIELD_HOLD_FRAMES = 32, FIELD_HOLD_BRIGHT = 12,
+enum { FIELD_HOLD_FRAMES = 32, FIELD_HOLD_BRIGHT = 12, FIELD_HOLD_ROOMS = 3,
        FIELD_HOLD_SINKING = 240,
        /* The camera may still follow a step into the door. */
        FIELD_HOLD_PIXELS = 24 };
@@ -1023,6 +1023,27 @@ static void FindWater(Lufia2Hd2dField *field) {
     field->water_low = s_water.stood;
 }
 
+/* Does the map just show or hide other cells than the last picture did,
+ * with the screen still lit? On its way to the next room the game clears
+ * the marks of the whole map a picture before the fade begins, and every
+ * room would flash up: a few pictures tell that from a wall that opens. */
+static bool RoomsChanging(const Ppu *ppu, const Lufia2FieldMap *map,
+                          uint32_t serial) {
+    const Lufia2Hd2dField *was = &s_field_shown.field;
+    if (!s_field_shown.valid || s_field_shown.serial + 1u != serial ||
+        s_field_shown.held >= FIELD_HOLD_ROOMS ||
+        s_field_shown.generation != Lufia2MapLoadGeneration() ||
+        PPU_forcedBlank(ppu) || !was->hidden ||
+        was->cells_wide != (unsigned)map->width ||
+        was->cells_high != (unsigned)map->height)
+        return false;
+    for (int y = 0; y < map->height; y++)
+        for (int x = 0; x < map->width; x++)
+            if (!was->hidden[y * map->width + x] != !Lufia2FieldMapHidden(x, y))
+                return true;
+    return false;
+}
+
 /* The map around the picture, or false when this frame is not a plain
  * window on it: a layer that scrolls on its own, a raster effect, or a map
  * that does not explain the screen keeps the game's own presentation. */
@@ -1049,6 +1070,9 @@ static bool CaptureField(const Ppu *ppu, const uint8_t *wram,
     }
     if (!Lufia2FieldMapRead(ppu, &map))
         return HoldField(ppu, wram, frame, serial, s_field_shown.sinking);
+    if (RoomsChanging(ppu, &map, serial) &&
+        HoldField(ppu, wram, frame, serial, false))
+        return true;
 
     /* The map's number is that of the next map from the moment a door is
      * touched; the one on the screen is the last one that was loaded. */

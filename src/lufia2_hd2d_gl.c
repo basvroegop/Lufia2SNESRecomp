@@ -5097,6 +5097,14 @@ static const uint8_t *TownCut(const Lufia2Hd2dTown *town, int tx, int ty,
             (e[6] | e[7] << 8) == patch->upper_word)
             return e + 8;
     }
+    /* A look that lies flat wherever it comes up (column 0xffff): a floor
+     * button under a bush that was cut down. */
+    for (unsigned c = 0; patch && c < town->cut_count; c++) {
+        const uint8_t *e = town->cuts + (size_t)c * 16u;
+        if ((e[0] | e[1] << 8) == 0xffff &&
+            (e[6] | e[7] << 8) == patch->upper_word)
+            return e + 8;
+    }
     return NULL;
 }
 
