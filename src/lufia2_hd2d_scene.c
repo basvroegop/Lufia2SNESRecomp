@@ -486,9 +486,16 @@ static void BuildActors(const Lufia2Hd2dFrame *frame,
             if (!TightBox(box, &tight))
                 continue;
             const int whose = frame->sprite_owner[j];
+            /* A body between a figure and a thing the party uses is the
+             * figure's: the shadow of a jump, a thing of its own in the same
+             * place, took Maxim's head and with it the jump (map 8C). */
+            const bool body = gridded[j] && frame->kind == LUFIA2_HD2D_MAP;
+            if (body && owner > 40 && whose > 0 && whose <= 40)
+                owner = -1;
             if (owner < 0)
                 feet = frame->sprite_owner_feet[j];
-            owner = owner < 0 || owner == whose ? whose : 0;
+            if (!(body && whose > 40 && owner > 0 && owner <= 40))
+                owner = owner < 0 || owner == whose ? whose : 0;
             loose = loose && !gridded[j];
             over = over && whose > 40 && sprite->priority >= 3;
             if (!any) {
@@ -3149,6 +3156,16 @@ void Lufia2Hd2dBuildScene(const Lufia2Hd2dFrame *frame,
         x0 = 0;
         x1 = width;
     }
+    /* Beside the room as drawn the game's picture is black, over sprites
+     * too: no black over them where the scene goes on (a bolt of Dark
+     * aura's, 84). */
+    for (unsigned y = 0; y < height; y++)
+        for (unsigned x = 0; x < width; x++) {
+            const size_t i = (size_t)y * width + x;
+            if ((x < x0 || x >= x1) && Alpha(obj[i]) && !Alpha(bg2[i]) &&
+                !Alpha(bg3[i]) && !(frame->flat[i] & 0xffffffu))
+                PutRgba(s_interface + i * 4, 0u);
+        }
     scene->background_x0 = x0;
     scene->background_x1 = x1;
     scene->background_cover =

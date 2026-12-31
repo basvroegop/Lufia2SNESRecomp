@@ -5496,7 +5496,8 @@ static float TownDoorLift(const Lufia2Hd2dTown *town, float map_x,
         y++;
     }
     const float front = (float)y * 8.0f;
-    return y > ty && front > map_row ? front - map_row + 0.5f : 0.0f;
+    /* Also with their feet on the very edge of it: half before it. */
+    return y > ty ? front - map_row + 0.5f : 0.0f;
 }
 
 /* A shot, or what else is loose, in the middle of something small that
@@ -6779,8 +6780,8 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
                                0.0f);
             ahead -= fmaxf(raised, 0.0f);
             if (room && actor->owner == 1 && !actor->loose && !plain &&
-                !aloft && stand == 0.0f && !(ahead > 0.0f))
-                ahead = TownWallLift(town, pivot, south + foot);
+                !aloft && stand == 0.0f && !(ahead > 0.5f))
+                ahead = fmaxf(ahead, TownWallLift(town, pivot, south + foot));
             if (actor->loose && !(stand > 0.0f))
                 ahead = fmaxf(ahead, TownLooseLift(town, east + x0, east + x1,
                                                    south + foot));
