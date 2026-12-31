@@ -310,6 +310,7 @@ static struct {
     Lufia2Hd2dTownLight town_lights[16];
     unsigned town_light_count;
     float room_doors[4][4];      /* the shown room's doors, as DOR1 */
+    float room_door_floor[4];    /* and how high the floor there lies */
     int room_door_count;
 
     Target scene_back;           /* backdrop + floor, alpha = blur radius */
@@ -1599,6 +1600,7 @@ static const char kBlitFragment[] =
     "uniform vec3 u_room_key;\n" /* the light from the front left */ \
     "uniform int u_doors;\n" \
     "uniform vec4 u_door[4];\n"   /* x0, x1, z of its outer end, depth */ \
+    "uniform vec4 u_door_floor;\n" /* how high the floor of each lies */ \
     "uniform vec4 u_door_light;\n" /* colour; the opening's height */ \
     "uniform vec2 u_door_cone;\n"  /* how it widens per pixel in; reach */ \
     "const float FRONT_SHADE = 28.0;\n" \
@@ -1642,6 +1644,8 @@ static const char kBlitFragment[] =
     "  float core = 0.0;\n" \
     "  for (int i = 0; i < u_doors; i++) {\n" \
     "    vec4 dr = u_door[i];\n" \
+    "    float py = p.y - u_door_floor[i];\n" \
+    "    dr.z += u_door_floor[i];\n" \
     "    float back = dr.z - p.z;\n" \
     "    if (back < 0.0) continue;\n" \
     /* A way out of a cave (its depth below nought) had the light drawn \
@@ -1656,8 +1660,9 @@ static const char kBlitFragment[] =
     "                                  abs(p.x - mid));\n" \
     "    float fade = 1.0 - smoothstep(0.0, u_door_cone.y, in_room);\n" \
     "    float up = 1.0 - smoothstep(u_door_light.w - 4.0,\n" \
-    "                                u_door_light.w + 4.0, p.y);\n" \
-    "    vec3 to = vec3(mid, u_door_light.w * 0.5, dr.z - dr.w) - p;\n" \
+    "                                u_door_light.w + 4.0, py);\n" \
+    "    vec3 to = vec3(mid, u_door_light.w * 0.5, dr.z - dr.w) -\n" \
+    "              vec3(p.x, py, p.z);\n" \
     "    float facing = sprite ? 1.0 : smoothstep(-0.05, 0.2,\n" \
     "        dot(n, to) * inversesqrt(max(dot(to, to), 1e-4)));\n" \
     "    if (back < dr.w) facing = sprite ? 1.0 : max(facing, n.y);\n" \
@@ -4598,6 +4603,8 @@ static bool SendAtlas(const Lufia2Hd2dTown *town, size_t *budget) {
 static void PutTownTiles(const Lufia2Hd2dTown *town, int tx, int ty,
                          unsigned count,
                          const Lufia2Hd2dTilePatch *const *patches);
+static float TownStandLift(const Lufia2Hd2dTown *town, float map_x,
+                           float map_row);
 
 enum { TOWN_RUN = 32 };         /* tiles side by side drawn at once */
 
@@ -4933,6 +4940,10 @@ static void EnsureRoom(const Lufia2Hd2dTown *town,
              cy >= (int)ground->cells_high ||
              ground->hidden[(size_t)cy * ground->cells_wide + (size_t)cx]))
             continue;
+        /* On a raised floor (map 67) it is as much higher, and further to
+         * the front than its row in the picture. */
+        s_gl.room_door_floor[s_gl.room_door_count] =
+            fmaxf(TownStandLift(town, (d[0] + d[1]) * 0.5f, d[2] - 4.0f), 0.0f);
         memcpy(s_gl.room_doors[s_gl.room_door_count++], d, 4 * sizeof(float));
     }
     if (getenv("LUFIA2_HD2D_TOWN3D_LIGHTS")) {
@@ -5059,6 +5070,7 @@ static void SetRoomLight(const Program *p, bool room, double time) {
         const int doors = kRoomDoor > 0.0f ? s_gl.room_door_count : 0;
         glUniform1i(Uniform(p, "u_doors"), doors);
         glUniform4fv(Uniform(p, "u_door"), 4, &s_gl.room_doors[0][0]);
+        glUniform4fv(Uniform(p, "u_door_floor"), 1, s_gl.room_door_floor);
         glUniform4f(Uniform(p, "u_door_light"), kRoomDoor * 1.02f,
                     kRoomDoor, kRoomDoor * 0.96f, kRoomDoorHeight);
         glUniform2f(Uniform(p, "u_door_cone"),
