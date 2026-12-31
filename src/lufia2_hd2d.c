@@ -1080,6 +1080,62 @@ static bool RoomsChanging(const Ppu *ppu, const Lufia2FieldMap *map,
 /* The map around the picture, or false when this frame is not a plain
  * window on it: a layer that scrolls on its own, a raster effect, or a map
  * that does not explain the screen keeps the game's own presentation. */
+/* The map's palette dimmed as a whole, step by step, while the figures stay
+ * lit: what the ring menu does behind itself, down to half. How much of the
+ * light is left, 1 for no dimming; `base` is the palette from before, and
+ * stays so while it lasts. Taken for animation instead it would be drawn
+ * into the tiles of the window of a map built in 3D, and be left in them.
+ * What turns meanwhile in a row or two (water) is kept as it would be lit. */
+static float ReadDimming(const uint16_t *now, uint16_t base[128], bool *dims) {
+    enum { FROM = 16, ROWS = 3, TURNING = 2 };
+    unsigned was_all = 0, is_all = 0, rows = 0, off_rows = 0;
+    bool steps = true, same = true;
+    for (unsigned i = FROM; i < 128u; i++) {
+        if ((base[i] ^ now[i]) & 0x7fffu)
+            rows |= 1u << (i >> 4);
+        for (int c = 0; c < 3; c++) {
+            const int was = base[i] >> (c * 5) & 31, is = now[i] >> (c * 5) & 31;
+            was_all += (unsigned)was;
+            is_all += (unsigned)is;
+            steps = steps && (is == was || is == was - 1);
+        }
+    }
+    unsigned changed = 0;
+    for (unsigned row = 0; row < 8u; row++)
+        changed += rows >> row & 1u;
+    if (!*dims && (!steps || changed < ROWS))
+        return 1.0f;
+    if (!was_all || is_all >= was_all)
+        return 1.0f;
+    const float share = fmaxf((float)is_all / (float)was_all, 1.0f / 64.0f);
+    uint16_t lit[128];
+    memcpy(lit, base, sizeof lit);
+    for (unsigned i = FROM; i < 128u; i++) {
+        bool off = false;
+        unsigned up = 0;
+        for (int c = 0; c < 3; c++) {
+            const int was = base[i] >> (c * 5) & 31, is = now[i] >> (c * 5) & 31;
+            off = off || fabsf((float)was * share - (float)is) > 1.75f;
+            const int to = (int)((float)is / share + 0.5f);
+            up |= (unsigned)(to > 31 ? 31 : to) << (c * 5);
+        }
+        if (off) {
+            off_rows |= 1u << (i >> 4);
+            lit[i] = (uint16_t)up;
+        } else if ((base[i] ^ now[i]) & 0x7fffu) {
+            same = false;
+        }
+    }
+    unsigned turning = 0;
+    for (unsigned row = 0; row < 8u; row++)
+        turning += off_rows >> row & 1u;
+    if (same || turning > TURNING)
+        return 1.0f;
+    memcpy(base, lit, sizeof lit);
+    *dims = true;
+    return share;
+}
+
 /* The two ways the game flashes the map while the figures stay as they are
  * (user, 2026-12-30: "Flitsen toevoegen zoals in het origineel"): a fixed
  * colour mixed into both layers, dying out (the ruby that turns into a
@@ -1093,14 +1149,14 @@ static void ReadFlash(const Ppu *ppu, unsigned map_id, uint32_t serial,
     static uint16_t base[128];
     static unsigned map = ~0u, fixed;
     static uint32_t mixed, raised;
-    static bool raising;
+    static bool raising, dims;
     flash[0] = 1.0f;
     flash[1] = flash[2] = flash[3] = 0.0f;
     if (map != map_id) {
         map = map_id;
         fixed = ppu->fixedColor;
         mixed = serial - FLASH_FADES - 1u;
-        raising = false;
+        raising = dims = false;
         memcpy(base, ppu->cgram, sizeof base);
     }
 
@@ -1141,7 +1197,11 @@ static void ReadFlash(const Ppu *ppu, unsigned map_id, uint32_t serial,
         for (int c = 0; c < 3; c++)
             flash[1 + c] = (float)up[c] / 31.0f;
     } else {
-        memcpy(base, ppu->cgram, sizeof base);
+        flash[0] = ReadDimming(ppu->cgram, base, &dims);
+        if (flash[0] >= 1.0f) {
+            dims = false;
+            memcpy(base, ppu->cgram, sizeof base);
+        }
     }
     memcpy(calm, base, sizeof base);
 
