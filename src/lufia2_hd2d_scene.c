@@ -647,6 +647,29 @@ static bool IsChain(const Lufia2Hd2dFrame *frame,
     return false;
 }
 
+/* The stroke of a sword: two sprites wide, drawn for the one whose body
+ * comes before it in OAM. */
+static bool IsStrokeOf(const Lufia2Hd2dFrame *frame, unsigned stroke,
+                       unsigned body) {
+    enum { STROKE_WIDE = 32 };
+    int x0 = INT16_MAX, x1 = INT16_MIN;
+    bool shared = false;
+    if (s_actor_group[stroke] == NO_GROUP || s_actor_group[body] == NO_GROUP)
+        return false;
+    for (unsigned i = 0; i < frame->sprite_count; i++) {
+        const Lufia2Hd2dSprite *sprite = &frame->sprites[i];
+        if (s_entry_group[i] != s_actor_group[stroke])
+            continue;
+        if (sprite->x < x0) x0 = sprite->x;
+        if (sprite->x + sprite->width > x1) x1 = sprite->x + sprite->width;
+        for (unsigned j = 0; j < frame->sprite_count && !shared; j++)
+            shared = s_entry_group[j] == s_actor_group[body] &&
+                     frame->sprite_owner[i] &&
+                     frame->sprite_owner[i] == frame->sprite_owner[j];
+    }
+    return shared && x1 - x0 >= STROKE_WIDE;
+}
+
 /* A billboard cut from the actor picture takes along whatever else is
  * drawn inside its box, and lacks what of it another actor covers there:
  * seen by a camera that is not the game's, pieces of one stand on the
@@ -762,6 +785,17 @@ static int DrawApart(const Lufia2Hd2dFrame *frame, Lufia2Hd2dScene *scene) {
                     thing->y1 >= body->y0 - THROWN_ABOVE &&
                     thing->foot <= body->foot && before <= body->foot)
                     before = body->foot + 1;
+            }
+            /* The stroke of a sword past his head goes just behind him: on
+             * its own lower edge it stood in the wall he strikes (82). */
+            for (unsigned j = 0; j < i; j++) {
+                const Lufia2Hd2dActor *body = &scene->actor[j];
+                if (!body->loose && !body->jumps &&
+                    body->kind == LUFIA2_HD2D_ACTOR_HERO &&
+                    abs(body->x0 + body->x1 - thing->x0 - thing->x1) <= 32 &&
+                    thing->y1 >= body->y0 && before < body->foot - 1 &&
+                    IsStrokeOf(frame, i, j))
+                    before = body->foot - 1;
             }
             thing->foot = (int16_t)before;
             continue;
