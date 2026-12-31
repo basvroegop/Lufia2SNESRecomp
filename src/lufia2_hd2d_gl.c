@@ -5738,7 +5738,7 @@ static bool TownJump(const Lufia2Hd2dTown *town, const Lufia2Hd2dActor *actor,
                      float *stand, float *floor, float *floor_z) {
     enum { CELL = 16 };
     static struct {
-        float x, z;
+        float x, z, stand;      /* `stand`: the floor it leaves */
         uint32_t from;
         bool jumps, across, north;
     } kept[256];
@@ -5749,6 +5749,7 @@ static bool TownJump(const Lufia2Hd2dTown *town, const Lufia2Hd2dActor *actor,
     if (!actor->jumps) {
         kept[who].x = map_x;
         kept[who].z = map_row + *stand;
+        kept[who].stand = *stand;
         kept[who].jumps = false;
         return false;
     }
@@ -5758,6 +5759,7 @@ static bool TownJump(const Lufia2Hd2dTown *town, const Lufia2Hd2dActor *actor,
             2.0f * CELL) {
             kept[who].x = map_x;
             kept[who].z = map_row + *stand;
+            kept[who].stand = *stand;
         }
         kept[who].jumps = true;
         kept[who].from = serial - 1u;
@@ -5769,7 +5771,8 @@ static bool TownJump(const Lufia2Hd2dTown *town, const Lufia2Hd2dActor *actor,
     if (!kept[who].across) {
         const float gone =
             fminf((float)(uint32_t)(serial - kept[who].from), (float)CELL);
-        if (gone < 6.0f && map_row - z < -6.0f && !(*stand < 0.0f))
+        if (gone < 6.0f && map_row + kept[who].stand - z < -6.0f &&
+            !(*stand < 0.0f))
             kept[who].north = true;
         z += kept[who].north ? -gone : gone;
     }
