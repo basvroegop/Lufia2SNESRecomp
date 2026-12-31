@@ -5501,6 +5501,28 @@ static float TownLooseLift(const Lufia2Hd2dTown *town, float west, float east,
     return front < 0 ? 0.0f : (float)front * 8.0f - map_row + 0.5f;
 }
 
+/* The party in the face of a wall that is whole (it came through a passage
+ * whose other end is still blocked: map 63 from 65): the game draws them
+ * over it, unless the map says it covers sprites. How far in front of their
+ * place the face is, 0 where none stands. Not at a bush or a low wall, with
+ * nothing standing above their feet: behind those they are. */
+static float TownWallLift(const Lufia2Hd2dTown *town, float map_x,
+                          float map_row) {
+    if (!town->tile_lower || map_x < 0.0f || map_row < 1.0f)
+        return 0.0f;
+    const int tx = (int)(map_x / 8.0f);
+    const int ty = (int)((map_row - 1.0f) / 8.0f);
+    int y = ty > 2 ? ty - 2 : 0;
+    for (; tx < (int)town->tiles_wide && y < (int)town->tiles_high; y++) {
+        const size_t t = (size_t)y * town->tiles_wide + (size_t)tx;
+        if (!(town->tile_drawn[t] & 0x0eu))
+            break;
+        if ((town->tile_lower[t] | town->tile_upper[t]) & 0x2000u)
+            return 0.0f;
+    }
+    return y > ty ? (float)y * 8.0f - map_row + 0.5f : 0.0f;
+}
+
 /* Floor over a door, the edge of a pit it stands in: the game turned it to
  * be drawn over sprites as the door opened. */
 static bool TownFloorCovers(const Lufia2Hd2dTown *town, size_t t) {
@@ -5632,6 +5654,45 @@ static float TownStandLift(const Lufia2Hd2dTown *town, float map_x,
             high = top - row;
     }
     return high;
+}
+
+/* The hook thrown aside: its chain and who it pulls go over what lies lower
+ * between, and stay as high as where it was thrown from (map 65: from one
+ * height to the next). That height while the party's body has a level chain
+ * at its side, and `*row` the body's map row; 0 without one. */
+static float TownHooked(const Lufia2Hd2dTown *town,
+                        const Lufia2Hd2dScene *scene, float east, float south,
+                        float *row) {
+    enum { CHAIN_HIGH = 24, TOUCHES = 6, SAME_ROW = 2 };
+    static uint32_t seen;
+    static unsigned map_id;
+    static float held, held_row;
+    for (unsigned i = 0; i < scene->actor_count; i++) {
+        const Lufia2Hd2dActor *body = &scene->actor[i];
+        if (body->owner != 1 || body->loose)
+            continue;
+        for (unsigned j = 0; j < scene->actor_count; j++) {
+            const Lufia2Hd2dActor *chain = &scene->actor[j];
+            if (!chain->loose || chain->over || chain->lies ||
+                chain->y1 - chain->y0 >= CHAIN_HIGH ||
+                chain->x1 - chain->x0 <= chain->y1 - chain->y0 ||
+                chain->y0 >= body->y1 || chain->y1 <= body->y0 + 4 ||
+                chain->x0 - body->x1 > TOUCHES ||
+                body->x0 - chain->x1 > TOUCHES)
+                continue;
+            *row = south + (float)body->foot;
+            if (map_id != town->map_id || scene->serial - seen > 4u ||
+                fabsf(*row - held_row) > (float)SAME_ROW) {
+                map_id = town->map_id;
+                held_row = *row;
+                held = TownStandLift(
+                    town, east + (float)(body->x0 + body->x1) * 0.5f, *row);
+            }
+            seen = scene->serial;
+            return fmaxf(held, 0.0f);
+        }
+    }
+    return 0.0f;
 }
 
 /* The height of the floor at a place of the map itself, not of its picture:
@@ -6570,6 +6631,9 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
         const float flat = sqrtf(sun[0] * sun[0] + sun[2] * sun[2]);
         if (flat > 1e-4f)
             right[0] = sun[2] / flat, right[1] = -sun[0] / flat;
+        float hook_row = 0.0f;
+        const float hooked =
+            plain ? 0.0f : TownHooked(town, scene, east, south, &hook_row);
         for (unsigned i = 0; i < scene->actor_count; i++) {
             const Lufia2Hd2dActor *actor = &scene->actor[i];
             const float x0 = (float)actor->x0, x1 = (float)actor->x1;
@@ -6652,6 +6716,9 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
                             TownDoorLift(town, pivot, south + foot) + 1.0f);
                 floor_y = stand;
                 floor_z = south + foot + stand;
+                if (hooked > stand && fabsf(south + foot - hook_row) <= 3.0f &&
+                    (actor->owner == 1 || actor->loose))
+                    stand = hooked;
             }
             if (!plain && !aloft)
                 TownJump(town, actor, scene->serial, pivot, south + foot,
@@ -6681,6 +6748,9 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
                                              south + foot + ahead + 4.0f),
                                0.0f);
             ahead -= fmaxf(raised, 0.0f);
+            if (room && actor->owner == 1 && !actor->loose && !plain &&
+                !aloft && stand == 0.0f && !(ahead > 0.0f))
+                ahead = TownWallLift(town, pivot, south + foot);
             if (actor->loose && !(stand > 0.0f))
                 ahead = fmaxf(ahead, TownLooseLift(town, east + x0, east + x1,
                                                    south + foot));
@@ -6889,8 +6959,11 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
         SetCast(&s_gl.town_actor, scene);
         DrawBatch(&s_gl.town_actor, s_batches.actors, actor_vertices);
         if (over_vertices) {
+            /* Of the menu, not of the map: no shade of a wall on them. */
             glDisable(GL_DEPTH_TEST);
+            Set1f(&s_gl.town_actor, "u_plain", 1.0f);
             DrawBatch(&s_gl.town_actor, over, over_vertices);
+            Set1f(&s_gl.town_actor, "u_plain", plain ? 1.0f : 0.0f);
             glEnable(GL_DEPTH_TEST);
         }
         DrawBatch(&s_gl.town_actor, pillars, pillar_vertices);
