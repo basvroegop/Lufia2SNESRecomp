@@ -6662,13 +6662,15 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
                                    x1 + dx - 0.5f, y1 + dy - 0.5f};
             float stand = 0.0f, floor_y = 0.0f, floor_z = 0.0f;
             const bool aloft =
-                !plain && TownFalls(town, actor, scene->serial, pivot, south,
+                !plain && !actor->falls &&
+                TownFalls(town, actor, scene->serial, pivot, south,
                                     &stand, &floor_y, &floor_z);
             /* A slab goes along the floor, and lies in it. */
             if (actor->lies && !plain) {
                 /* A chain thrown over a pit stays up at its edges. */
                 const float high =
-                    y1 - y0 < 24.0f
+                    actor->falls ? -(float)actor->fallen
+                    : y1 - y0 < 24.0f
                         ? TownStandLift(town, pivot, south + y1)
                         : fmaxf(fmaxf(TownStandLift(town, pivot, south + y0),
                                       TownStandLift(town, pivot, south + y1)),
@@ -6695,7 +6697,7 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
             /* Past a door, behind the wall over it: nothing of it shows. */
             bool past = false;
             const float lintel =
-                plain || aloft ? -1.0f
+                plain || aloft || actor->falls ? -1.0f
                       : TownLintel(town, pivot, south + foot, &past);
             if (!plain && past)
                 continue;
@@ -6714,16 +6716,19 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
                         town, pivot,
                         south + foot +
                             TownDoorLift(town, pivot, south + foot) + 1.0f);
+                if (actor->falls && !plain)
+                    stand = -(float)actor->fallen + 0.2f;
                 floor_y = stand;
                 floor_z = south + foot + stand;
                 if (hooked > stand && fabsf(south + foot - hook_row) <= 3.0f &&
                     (actor->owner == 1 || actor->loose))
                     stand = hooked;
             }
-            if (!plain && !aloft)
+            if (!plain && !aloft && !actor->falls)
                 TownJump(town, actor, scene->serial, pivot, south + foot,
                          &stand, &floor_y, &floor_z);
-            const bool sinks = TownSinks(town, scene, actor, stand);
+            const bool sinks =
+                actor->falls || TownSinks(town, scene, actor, stand);
             const float raised = stand >= 0.0f || sinks ? stand : 0.0f;
             for (int c = 0; c < 4; c++) {
                 corner[c][1] += raised;
@@ -6740,8 +6745,9 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
              * climb the door's face as it walks in, seen by this camera;
              * so it comes nearer along this camera's own rays, scaled about
              * the eye: the same picture, only in front. Its shadow stays. */
-            float ahead = aloft ? 0.0f
-                                : TownDoorLift(town, pivot, south + foot);
+            float ahead = aloft || actor->falls
+                              ? 0.0f
+                              : TownDoorLift(town, pivot, south + foot);
             /* The face stands on the floor before it, raised like it. */
             if (ahead > 0.0f)
                 ahead += fmaxf(TownStandLift(town, pivot,

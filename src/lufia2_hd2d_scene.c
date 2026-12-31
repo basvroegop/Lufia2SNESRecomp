@@ -365,7 +365,8 @@ static void AddActor(Lufia2Hd2dScene *scene, Lufia2Hd2dActorKind kind,
     actor->foot = (int16_t)box.y1;
     actor->picture_dx = actor->picture_dy = 0;
     actor->owner = 0;
-    actor->loose = actor->over = false;
+    actor->loose = actor->over = actor->falls = false;
+    actor->fallen = 0;
     actor->jumps = false;
     actor->place = 0;
 }
@@ -2557,6 +2558,59 @@ static void FindPushedSlab(const Lufia2Hd2dFrame *frame,
     }
 }
 
+/* A floor that gives way (map 66: four slabs of 32 by 32 side by side, with
+ * who stands on them) stays where it is in the picture while the camera
+ * goes down with it. So how far it has fallen is how far down the map it is
+ * since it was first seen. The slabs lie, and all go down together. */
+static void FindFallingFloor(const Lufia2Hd2dFrame *frame,
+                             Lufia2Hd2dScene *scene) {
+    enum { PART = 32, STANDS_OVER = 8 };
+    static uint32_t seen;
+    static int map_id = -1, from_x, from_row;
+    const Lufia2Hd2dField *field = &frame->field;
+    for (unsigned i = 0; i < scene->actor_count; i++) {
+        const int x = scene->actor[i].x0, y = scene->actor[i].y0;
+        unsigned part[4], found = 0;
+        for (unsigned j = 0; j < scene->actor_count; j++) {
+            const Lufia2Hd2dActor *actor = &scene->actor[j];
+            const int dx = actor->x0 - x, dy = actor->y0 - y;
+            if (!actor->loose && !actor->over &&
+                actor->kind == LUFIA2_HD2D_ACTOR_HERO &&
+                actor->x1 - actor->x0 == PART &&
+                actor->y1 - actor->y0 == PART && (dx == 0 || dx == PART) &&
+                (dy == 0 || dy == PART) && found < 4u)
+                part[found++] = j;
+        }
+        if (found < 4u)
+            continue;
+        const int row = field->map_y + y, column = field->map_x + x;
+        if (map_id != field->map_id || frame->serial - seen > 8u ||
+            abs(column - from_x) > 2 || row < from_row) {
+            map_id = field->map_id;
+            from_x = column;
+            from_row = row;
+        }
+        seen = frame->serial;
+        for (unsigned j = 0; j < scene->actor_count; j++) {
+            Lufia2Hd2dActor *actor = &scene->actor[j];
+            const int middle = (actor->x0 + actor->x1) / 2;
+            const bool slab = j == part[0] || j == part[1] || j == part[2] ||
+                              j == part[3];
+            if (!slab && (actor->loose || actor->over || middle < x ||
+                          middle >= x + 2 * PART ||
+                          actor->y1 < y - STANDS_OVER ||
+                          actor->y1 > y + 2 * PART + STANDS_OVER))
+                continue;
+            actor->falls = true;
+            actor->fallen = (int16_t)(row - from_row);
+            actor->lies = slab;
+            /* On their own feet: the slab in front is no body to them. */
+            actor->foot = actor->y1;
+        }
+        return;
+    }
+}
+
 /* Each of them stands as an actor does, its pixels in the strip below the
  * picture from column `strip_x` on, at the brightness sprites have. */
 static void StandUprights(const Lufia2Hd2dFrame *frame,
@@ -2657,8 +2711,9 @@ static void HideUnder(const Lufia2Hd2dFrame *frame, Lufia2Hd2dScene *scene,
     for (unsigned a = 0; a < scene->actor_count; a++) {
         Lufia2Hd2dActor *actor = &scene->actor[a];
         const unsigned group = s_actor_group[a];
-        if (group != NO_GROUP && group < frame->sprite_count &&
-            frame->sprites[group].priority >= 3)
+        if (actor->falls ||
+            (group != NO_GROUP && group < frame->sprite_count &&
+             frame->sprites[group].priority >= 3))
             continue;
         const int fx = (actor->x0 + actor->x1) / 2 - field->origin_x;
         const int fy = actor->foot - 1 - field->origin_y;
@@ -2961,6 +3016,7 @@ static void BuildField(const Lufia2Hd2dFrame *frame, Lufia2Hd2dScene *scene) {
         StandUprights(frame, scene, free_x);
         FindPushedPillar(frame, scene);
         FindPushedSlab(frame, scene, Lufia2Hd2dTownFor(field->map_id));
+        FindFallingFloor(frame, scene);
         KeepBy(field);
         HideUnder(frame, scene, Lufia2Hd2dTownFor(field->map_id));
     }

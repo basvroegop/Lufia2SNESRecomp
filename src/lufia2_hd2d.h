@@ -296,6 +296,9 @@ typedef struct Lufia2Hd2dActor {
     uint8_t pillar;              /* a pillar one pushes, given its depth: 1
                                     with a round shaft, 2 square all over */
     bool lies;                   /* a slab in the floor, pushed along it */
+    bool falls;                  /* a floor that gives way, or who is on it:
+                                    `fallen` pixels down by now */
+    int16_t fallen;
     bool over;                   /* the tools' icons round the party: over
                                     all that stands, wherever they fly */
 } Lufia2Hd2dActor;
