@@ -6315,6 +6315,78 @@ static float *PutStatue(float *out, const float at[3], const float pic[2],
     return out;
 }
 
+/* A quarter of a panel that slides with a chest on it (map C2; user,
+ * 2026-12-31: "Ook tijdens het schuiven rechtop"): the panel flat, plain
+ * where the chest is, and the chest with the round lid the builder gives
+ * one (vormen.py, chest), so that nothing changes as the panel comes to
+ * rest. `at`: the quarter's north-west corner in the world, `pic` in the
+ * actors' picture. */
+static float *PutChest(float *out, const float at[3], const float pic[2],
+                       unsigned corner) {
+    enum { FRONT = 8, ROUND = 15 };
+    static const float kSide[ROUND][2] = {      /* height, before the foot */
+        {0.0f, 0.0f},   {5.0f, 0.0f},   {5.4f, 0.8f},   {6.8f, 0.8f},
+        {9.0f, 0.0f},   {11.0f, -1.4f}, {12.2f, -2.8f}, {12.6f, -3.4f},
+        {12.3f, -5.4f}, {11.0f, -7.6f}, {9.0f, -9.2f},  {6.8f, -9.9f},
+        {5.4f, -9.9f},  {5.0f, -9.4f},  {0.0f, -9.4f}};
+    const float cx = corner & 1u ? 16.0f : 0.0f;
+    const float cy = corner & 2u ? 16.0f : 0.0f;
+    float p[4][3], uv[4][2];
+    /* The panel: beside the chest, before or behind it, under it. */
+    const float whole[4] = {pic[0] + 0.5f, pic[1] + 0.5f, pic[0] + 31.5f,
+                            pic[1] + 31.5f};
+    for (int part = 0; part < 3; part++) {
+        const float x = part == 0 ? 16.0f - cx : cx;
+        const float y = part == 0 ? 0.0f : part == 1 ? 16.0f - cy : cy;
+        const float high = part == 0 ? 32.0f : 16.0f;
+        for (int c = 0; c < 4; c++) {
+            uv[c][0] = x + (c & 1 ? 16.0f : 0.0f);
+            uv[c][1] = y + (c >> 1 ? high : 0.0f);
+            p[c][0] = at[0] + uv[c][0];
+            p[c][1] = at[1];
+            p[c][2] = at[2] + uv[c][1];
+            if (part == 2) {
+                uv[c][0] = cx > 0.0f ? 15.5f : 16.5f;
+                uv[c][1] = cy > 0.0f ? 15.5f : 16.5f;
+            }
+        }
+        out = PillarQuad(out, p, uv, pic, whole, 0.0f);
+    }
+    const float own[2] = {pic[0] + cx, pic[1] + cy};
+    const float clip[4] = {own[0] + 0.5f, own[1] + 0.5f, own[0] + 15.5f,
+                           own[1] + 15.5f};
+    const float west = at[0] + cx, foot = at[2] + cy + 16.0f;
+    for (int k = 0; k + 1 < ROUND; k++)
+        for (int c = 0; c < 4; c++) {
+            const float *edge = kSide[k + 1 - (c >> 1)];
+            const float x = c & 1 ? 16.0f : 0.0f;
+            p[c][0] = west + x;
+            p[c][1] = at[1] + edge[0];
+            p[c][2] = foot + edge[1];
+            uv[c][0] = x;
+            uv[c][1] = k + 1 < FRONT
+                           ? 16.0f + edge[1] - edge[0]
+                           : 15.9f - fminf(15.8f, edge[0] * 16.0f / 12.6f);
+            if (c == 3)
+                out = PillarQuad(out, p, uv, own, clip, 0.0f);
+        }
+    for (int side = 0; side < 2; side++)
+        for (int k = 0; k < ROUND; k++) {
+            const float middle[2] = {5.2f, -4.5f};
+            const float *edge[4] = {middle, kSide[k], kSide[(k + 1) % ROUND],
+                                    kSide[(k + 1) % ROUND]};
+            for (int c = 0; c < 4; c++) {
+                p[c][0] = west + (side ? 16.0f : 0.0f);
+                p[c][1] = at[1] + edge[c][0];
+                p[c][2] = foot + edge[c][1];
+                uv[c][0] = 2.5f + (edge[c][1] + 9.9f) / 10.7f * 11.0f;
+                uv[c][1] = 15.9f - fminf(15.8f, edge[c][0] * 16.0f / 12.6f);
+            }
+            out = PillarQuad(out, p, uv, own, clip, 0.0f);
+        }
+    return out;
+}
+
 /* The map shows a tile otherwise than the town was built from: a door
  * opens, a chest, grass the game draws its own way. The town's pictures
  * follow, and go back to what was built once the map shows that again.
@@ -6960,6 +7032,15 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
                                       TownStandLift(town, pivot, south + y1,
                                                     false)),
                                 0.0f);
+                if (actor->chest && !actor->falls &&
+                    pillar_count < MAX_PILLARS) {
+                    const float at[3] = {east + x0, high + 0.2f,
+                                         south + y0 + high};
+                    const float pic[2] = {x0 + dx, y0 + dy};
+                    pillar = PutChest(pillar, at, pic, actor->chest - 1u);
+                    pillar_count++;
+                    continue;
+                }
                 for (int c = 0; c < 4; c++) {
                     corner[c][1] = high + 0.2f;
                     corner[c][2] = south + rows[c >> 1] + high;

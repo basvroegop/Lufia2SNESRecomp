@@ -302,6 +302,8 @@ typedef struct Lufia2Hd2dActor {
                                     a statue, 4 the head alone of one whose
                                     foot another covers */
     bool lies;                   /* a slab in the floor, pushed along it */
+    uint8_t chest;               /* on such a slab a chest, 16 by 16: which
+                                    corner of it, 1 + (east) + 2 * (south) */
     bool falls;                  /* a floor that gives way, or who is on it:
                                     `fallen` pixels down by now */
     int16_t fallen;

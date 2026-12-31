@@ -2635,6 +2635,40 @@ static void FindPushedSlab(const Lufia2Hd2dFrame *frame,
     }
 }
 
+/* A chest that goes along on a panel (the big one of map C2 has four, one in
+ * the inner corner of each quarter): 16 by 16 of something else, with the
+ * panel's own plain colour along both its inner sides. */
+static uint8_t ChestOnPanel(const Lufia2Hd2dActor *actor) {
+    enum { PART = 32, CHEST = 16, ROUND = 2 };
+    const int x0 = actor->x0 + actor->picture_dx;
+    const int y0 = actor->y0 + actor->picture_dy;
+    for (int corner = 0; corner < 4; corner++) {
+        const int cx = (corner & 1) * CHEST, cy = (corner >> 1) * CHEST;
+        const int px = cx ? CHEST - 1 : CHEST, py = cy ? CHEST - 1 : CHEST;
+        const uint8_t *plain = ActorAt(x0 + px, y0 + py);
+        bool alone = true;
+        int same = 0;
+        for (int y = 0; alone && y < PART; y++)
+            for (int x = 0; alone && x < PART; x++) {
+                const bool in_x = x >= cx && x < cx + CHEST;
+                const bool in_y = y >= cy && y < cy + CHEST;
+                const bool by_x = cx ? x >= cx - ROUND && x < cx
+                                     : x >= CHEST && x < CHEST + ROUND;
+                const bool by_y = cy ? y >= cy - ROUND && y < cy
+                                     : y >= CHEST && y < CHEST + ROUND;
+                const bool is =
+                    !memcmp(ActorAt(x0 + x, y0 + y), plain, 3u);
+                if (in_x && in_y)
+                    same += is;
+                else if ((by_x && (in_y || by_y)) || (by_y && in_x))
+                    alone = is;
+            }
+        if (alone && same < CHEST * CHEST / 4)
+            return (uint8_t)(1 + corner);
+    }
+    return 0;
+}
+
 /* Panels that slide over the floor (map C2, the sliding puzzle: 32 by 32,
  * 32 by 64, 64 by 32 and 64 by 64). While one slides the game draws it with
  * sprites, one body of 32 by 32 for each quarter, filled to its corners. No
@@ -2653,6 +2687,8 @@ static void FindSlidingPanel(Lufia2Hd2dScene *scene) {
                 full = ActorAt(x + actor->picture_dx,
                                y + actor->picture_dy)[3] != 0;
         actor->lies = full;
+        if (full)
+            actor->chest = ChestOnPanel(actor);
     }
 }
 
