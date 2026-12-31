@@ -2635,6 +2635,27 @@ static void FindPushedSlab(const Lufia2Hd2dFrame *frame,
     }
 }
 
+/* Panels that slide over the floor (map C2, the sliding puzzle: 32 by 32,
+ * 32 by 64, 64 by 32 and 64 by 64). While one slides the game draws it with
+ * sprites, one body of 32 by 32 for each quarter, filled to its corners. No
+ * figure is: such a body lies in the floor. */
+static void FindSlidingPanel(Lufia2Hd2dScene *scene) {
+    enum { PART = 32 };
+    for (unsigned i = 0; i < scene->actor_count; i++) {
+        Lufia2Hd2dActor *actor = &scene->actor[i];
+        if (actor->loose || actor->over || actor->lies ||
+            actor->kind != LUFIA2_HD2D_ACTOR_HERO ||
+            actor->x1 - actor->x0 != PART || actor->y1 - actor->y0 != PART)
+            continue;
+        bool full = true;
+        for (int y = actor->y0; full && y < actor->y1; y++)
+            for (int x = actor->x0; full && x < actor->x1; x++)
+                full = ActorAt(x + actor->picture_dx,
+                               y + actor->picture_dy)[3] != 0;
+        actor->lies = full;
+    }
+}
+
 /* A floor that gives way (map 66: four slabs of 32 by 32 side by side, with
  * who stands on them) stays where it is in the picture while the camera
  * goes down with it. So how far it has fallen is how far down the map it is
@@ -2659,6 +2680,20 @@ static void FindFallingFloor(const Lufia2Hd2dFrame *frame,
                 part[found++] = j;
         }
         if (found < 4u)
+            continue;
+        /* With nobody on it, it is a panel that slides (C2), no floor that
+         * falls: going south it sank out of sight. */
+        bool stood_on = false;
+        for (unsigned j = 0; j < scene->actor_count && !stood_on; j++) {
+            const Lufia2Hd2dActor *actor = &scene->actor[j];
+            const int middle = (actor->x0 + actor->x1) / 2;
+            stood_on = j != part[0] && j != part[1] && j != part[2] &&
+                       j != part[3] && !actor->loose && !actor->over &&
+                       middle >= x && middle < x + 2 * PART &&
+                       actor->y1 >= y - STANDS_OVER &&
+                       actor->y1 <= y + 2 * PART + STANDS_OVER;
+        }
+        if (!stood_on)
             continue;
         const int row = field->map_y + y, column = field->map_x + x;
         if (map_id != field->map_id || frame->serial - seen > 8u ||
@@ -3121,6 +3156,7 @@ static void BuildField(const Lufia2Hd2dFrame *frame, Lufia2Hd2dScene *scene) {
         StandUprights(frame, scene, free_x);
         FindPushedPillar(frame, scene);
         FindPushedSlab(frame, scene, Lufia2Hd2dTownFor(field->map_id));
+        FindSlidingPanel(scene);
         FindFallingFloor(frame, scene);
         KeepBy(field);
         FindLow(frame, scene);
