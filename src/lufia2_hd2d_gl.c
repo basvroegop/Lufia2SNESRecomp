@@ -1937,6 +1937,15 @@ static const char kTownFragment[] =
     "    return;\n"
     "  }\n"
     "  if (c.a < 0.5 || hidden_face(floor(at), kind == 1 || kind == 4, v_wp)) discard;\n"
+    /* A side wall of a room not shown may stand in the middle of a cell it
+     * shares with the shown one: by the floor it looks on (half a cell on)
+     * it is the other room's, and black as the rock round it (81, 42). */
+    "  float side = v_wp.x + 10.0 * sign(n.x);\n"
+    "  if (kind == 1 && abs(n.x) > 0.9 && hidden_at(vec2(side, v_wp.z)) &&\n"
+    "      hidden_at(vec2(side, v_wp.z - v_wp.y))) {\n"
+    "    o_colour = vec4(u_backdrop, town_finish(vec3(0.0), v_wp).a);\n"
+    "    return;\n"
+    "  }\n"
     "  vec3 rgb = c.rgb / c.a;\n"
     "  vec3 lin = rgb * rgb;\n"
     "  if (u_plain < 0.5) {\n"
