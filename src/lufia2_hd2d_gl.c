@@ -6198,7 +6198,7 @@ static void TownEdge(const Lufia2Hd2dTown *town, size_t t,
 }
 
 static void PatchTown(const Lufia2Hd2dTown *town,
-                      const Lufia2Hd2dGround *ground) {
+                      const Lufia2Hd2dGround *ground, bool black) {
     if (!town->tile_lower || !s_gl.town_atlas)
         return;
     if (!ground->patches_known) {
@@ -6265,13 +6265,26 @@ static void PatchTown(const Lufia2Hd2dTown *town,
         PutTownTiles(town, p->tile_x, p->tile_y, n, run);
         drawn += n;
     }
+    /* Stairs to another room of the same map: while the screen is black the
+     * game's window is there half loaded. Drawn anew from that, the stone
+     * that walls outside its view borrow stayed gone until the place itself
+     * came into view. So much new at once waits for the light. */
+    enum { HALF_LOADED = 160 };
+    unsigned anew = 0;
+    for (unsigned j = 0; j < ground->patch_count; j++) {
+        const Lufia2Hd2dTilePatch *p = &ground->patches[j];
+        anew += s_gl.town_shown[(size_t)p->tile_y * town->tiles_wide +
+                                (size_t)p->tile_x] !=
+                (((uint32_t)p->lower_word << 16) | p->upper_word);
+    }
+    const bool hold = black && !fresh && anew > HALF_LOADED;
     for (unsigned j = 0; j < ground->patch_count; j++) {
         const Lufia2Hd2dTilePatch *p = &ground->patches[j];
         const size_t t =
             (size_t)p->tile_y * town->tiles_wide + (size_t)p->tile_x;
         const uint32_t now = ((uint32_t)p->lower_word << 16) | p->upper_word;
         s_gl.town_asked[t] = frame;
-        if (s_gl.town_shown[t] == now && !p->animated)
+        if (s_gl.town_shown[t] == now ? !p->animated : hold)
             continue;
         PutTownTile(town, p->tile_x, p->tile_y, p);
         TownEdge(town, t, p);
@@ -6569,7 +6582,7 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
     if (!built)
         return false;
     since = PerfBegin();
-    PatchTown(town, &scene->ground);
+    PatchTown(town, &scene->ground, !(scene->brightness > 0.0f));
     PerfEnd(LUFIA2_HD2D_PERF_PATCH, since);
     {
         const char *tune = getenv("LUFIA2_HD2D_TOWN3D_CAMERA");
