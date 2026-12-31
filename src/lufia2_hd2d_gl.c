@@ -218,7 +218,8 @@ enum {
     float town_water_y; \
     /* Per tile of the town, the words of what its pictures show (as built, \
      * or drawn anew by PatchTown), the frame a patch last asked for it, and \
-     * whether it has been drawn anew at all. */ \
+     * whether it has been drawn anew at all; behind that, per tile, how many \
+     * of its rows from the top down cover a sprite whole (TownEdge). */ \
     uint32_t *town_shown, *town_asked; \
     uint8_t *town_touched; \
     uint32_t town_patch_frame; \
@@ -5606,6 +5607,12 @@ static float TownLintel(const Lufia2Hd2dTown *town, float map_x,
                 const uint32_t top =
                     s_gl.town_shown[(size_t)y * town->tiles_wide + (size_t)tx];
                 if ((top >> 16 & 0x2000u) && (top >> 16 & 0x03ffu)) {
+                    const uint8_t stone =
+                        s_gl.town_touched[((size_t)town->tiles_high + y) *
+                                              town->tiles_wide +
+                                          (size_t)tx];
+                    if (stone < 8u && !edge)
+                        return (float)y * 8.0f + (float)stone;
                     ragged = 0.0f;
                     continue;
                 }
@@ -6169,6 +6176,27 @@ static void MoveWater(const Lufia2Hd2dTown *town,
     glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
 }
 
+/* The rows of a tile, from its top down, that hide a sprite behind them:
+ * those its layers with priority fill but for a pixel. A hole blown in a
+ * wall ends inside its tiles, open under a ragged edge of stone. */
+static void TownEdge(const Lufia2Hd2dTown *town, size_t t,
+                     const Lufia2Hd2dTilePatch *p) {
+    int y = 0;
+    for (; y < 8; y++) {
+        int solid = 0;
+        for (int x = 0; x < 8; x++) {
+            const size_t at = (size_t)(y * 8 + x) * 4u + 3u;
+            if (((p->lower_word & 0x2000u) && p->lower[at]) ||
+                ((p->upper_word & 0x2000u) && p->upper[at]))
+                solid++;
+        }
+        if (solid < 7)
+            break;
+    }
+    s_gl.town_touched[(size_t)town->tiles_wide * town->tiles_high + t] =
+        (uint8_t)y;
+}
+
 static void PatchTown(const Lufia2Hd2dTown *town,
                       const Lufia2Hd2dGround *ground) {
     if (!town->tile_lower || !s_gl.town_atlas)
@@ -6183,7 +6211,7 @@ static void PatchTown(const Lufia2Hd2dTown *town,
     if (!s_gl.town_shown) {
         s_gl.town_shown = (uint32_t *)malloc(tiles * sizeof(uint32_t));
         s_gl.town_asked = (uint32_t *)calloc(tiles, sizeof(uint32_t));
-        s_gl.town_touched = (uint8_t *)calloc(tiles, 1);
+        s_gl.town_touched = (uint8_t *)calloc(tiles, 2);
         if (!s_gl.town_shown || !s_gl.town_asked || !s_gl.town_touched) {
             free(s_gl.town_shown);
             free(s_gl.town_asked);
@@ -6229,6 +6257,7 @@ static void PatchTown(const Lufia2Hd2dTown *town,
             s_gl.town_asked[t] = frame;
             s_gl.town_shown[t] = ((uint32_t)q->lower_word << 16) |
                                  q->upper_word;
+            TownEdge(town, t, q);
             if (fresh)
                 TownStale(town, t);
             run[n++] = q;
@@ -6245,6 +6274,7 @@ static void PatchTown(const Lufia2Hd2dTown *town,
         if (s_gl.town_shown[t] == now && !p->animated)
             continue;
         PutTownTile(town, p->tile_x, p->tile_y, p);
+        TownEdge(town, t, p);
         if (s_gl.town_shown[t] != now)
             changed++;
         if (fresh || s_gl.town_shown[t] != now)
