@@ -2479,7 +2479,9 @@ static void PrepareVideoFrame(void) {
         else
             s_held_scene = scene;
     }
-    s_field_frame = scene == LUFIA2_VIDEO_REGULAR_MAP;
+    s_field_frame = scene == LUFIA2_VIDEO_REGULAR_MAP ||
+                    (scene == LUFIA2_VIDEO_CENTERED &&
+                     Lufia2SubmergedMap(g_ppu));
     s_world_frame = scene == LUFIA2_VIDEO_WORLD_MAP;
     switch (layout) {
     case LUFIA2_VIDEO_WORLD_MAP:

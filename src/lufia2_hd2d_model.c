@@ -4,9 +4,11 @@
  * contents deflated. Numbers are little-endian.
  *
  *   u32 version (1), map number, tiles wide, tiles high, CRC-32 of the layout
- *   version 2 only: u32 count, and as many pastes of six u16 (first tile
+ *   from version 2 on: u32 count, and as many pastes of six u16 (first tile
  *     column, last, first row, last, the column and row they are copied
  *     from): the map as the game changes it with its own stock of tiles
+ *   version 3 is as 2, of a map without its upper layer, which is all water
+ *     that the game lays over the scene (Lufia2Hd2dField's `veil`)
  *   for each of the scene's eight pictures: a byte a tile (RECIPE_*), then
  *     for the copies the tile copied (u16), for the cut-outs their pixels
  *     (64 bits), for the rest a count and as many parts: from what (FROM_*),
@@ -596,14 +598,14 @@ uint8_t *Lufia2Hd2dModelScene(const uint8_t *model, size_t size,
                                          (const char *)model + 12,
                                          (int)(size - 12u)) == (int)length &&
         Crc32(0, contents, length) == Get32(model + 8) &&
-        (Get32(contents) == 1u || Get32(contents) == 2u)) {
+        Get32(contents) >= 1u && Get32(contents) <= 3u) {
         const unsigned map_id = Get32(contents + 4);
         Map map;
         Input in = {contents + 20, contents + length};
         const uint8_t *pastes = NULL;
         uint32_t paste_count = 0;
         bool ok = true;
-        if (Get32(contents) == 2u) {
+        if (Get32(contents) >= 2u) {
             const uint8_t *head = Take(&in, 4);
             paste_count = head ? Get32(head) : 0;
             pastes = head && paste_count <= 256u
@@ -616,6 +618,9 @@ uint8_t *Lufia2Hd2dModelScene(const uint8_t *model, size_t size,
                 map.layout == Get32(contents + 16)) {
                 for (uint32_t i = 0; ok && i < paste_count; i++)
                     ok = PasteTiles(&map, pastes + i * 12u);
+                if (Get32(contents) == 3u)
+                    memset(map.words + (size_t)map.wide * map.high, 0,
+                           (size_t)map.wide * map.high * sizeof *map.words);
                 if (ok)
                     scene = MakeScene(&map, map_id, in, scene_size);
             } else

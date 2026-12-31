@@ -182,6 +182,17 @@ Lufia2VideoLayout Lufia2SelectVideoLayout(
         ppu, widescreen_requested, NULL);
 }
 
+/* The caves under the sea: BG1 is water, mixed half and half with the map and
+   the sprites, which come from the sub screen. The wider picture has no
+   margins for that, but an HD-2D scene does. */
+bool Lufia2SubmergedMap(const Ppu *ppu) {
+    return ppu && !PPU_forcedBlank(ppu) && PPU_mode(ppu) == 1 &&
+           ppu->screenEnabled[0] == 0x0f && ppu->screenEnabled[1] == 0x12 &&
+           ppu->cgwsel == 2 && ppu->cgadsub == 0x41 &&
+           ppu->bgTileAdr == 0x1144 &&
+           (ppu->bgXsc[0] & 3) == 0 && (ppu->bgXsc[1] & 3) == 0;
+}
+
 const char *Lufia2VideoLayoutName(Lufia2VideoLayout layout) {
     switch (layout) {
     case LUFIA2_VIDEO_WORLD_MAP:

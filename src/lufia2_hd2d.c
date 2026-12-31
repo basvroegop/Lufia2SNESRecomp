@@ -446,6 +446,8 @@ static uint16_t s_field_lower[LUFIA2_HD2D_FIELD_MAX_WIDE *
                               LUFIA2_HD2D_FIELD_MAX_HIGH];
 static uint16_t s_field_upper[LUFIA2_HD2D_FIELD_MAX_WIDE *
                               LUFIA2_HD2D_FIELD_MAX_HIGH];
+static uint16_t s_field_veil[LUFIA2_HD2D_FIELD_MAX_WIDE *
+                             LUFIA2_HD2D_FIELD_MAX_HIGH];
 static uint8_t s_field_facts[LUFIA2_HD2D_FIELD_MAX_WIDE *
                              LUFIA2_HD2D_FIELD_MAX_HIGH];
 /* On a map of rooms: which cells of the whole map are another room's. */
@@ -1281,6 +1283,15 @@ static void ReadFarView(const Ppu *ppu, Lufia2Hd2dField *field, int native_x) {
                    (float)(ppu->vScroll[0] & 3u) * 0.25f;
 }
 
+/* The caves under the sea: the upper layer is water, half of the picture;
+ * the other half is the lower layer with the sprites, which are on the sub
+ * screen only. */
+static bool Submerged(const Ppu *ppu) {
+    return (ppu->screenEnabled[0] & 0x13u) == 0x03u &&
+           (ppu->screenEnabled[1] & 0x13u) == 0x12u &&
+           (ppu->cgadsub & 0xffu) == 0x41u && (ppu->cgwsel & 0xf2u) == 0x02u;
+}
+
 static bool CaptureField(const Ppu *ppu, const uint8_t *wram,
                          Lufia2Hd2dFrame *frame, uint32_t serial) {
     static uint8_t shown_map;
@@ -1293,9 +1304,12 @@ static bool CaptureField(const Ppu *ppu, const uint8_t *wram,
                       s_field_shown.serial + 1u == serial
                 : HasFarView(wram) &&
                       Lufia2Hd2dTownFor(wram[WRAM_MAP_ID]) != NULL;
+    const bool veil =
+        !far && Submerged(ppu) &&
+        Lufia2Hd2dTownFor(loading ? shown_map : wram[WRAM_MAP_ID]) != NULL;
     if ((!far && (ppu->hScroll[1] != ppu->hScroll[0] ||
                   ppu->vScroll[1] != ppu->vScroll[0])) ||
-        (ppu->screenEnabled[0] & 0x13u) != 0x13u) {
+        (!veil && (ppu->screenEnabled[0] & 0x13u) != 0x13u)) {
         /* Water that sinks: one layer goes down, nothing else is off. */
         return ppu->hScroll[1] == ppu->hScroll[0] &&
                (ppu->screenEnabled[0] & 0x13u) == 0x13u && Floods() &&
@@ -1368,6 +1382,20 @@ static bool CaptureField(const Ppu *ppu, const uint8_t *wram,
                 s_field_lower[at] = Lufia2FieldMapTile(1, tx, ty);
             }
 
+            if (veil) {
+                /* Its pattern comes back every four tiles; past the map's
+                 * edges it goes on. */
+                const int wide = map.width * 2, high = map.height * 2;
+                const int x = tx < 0 ? tx & 3
+                              : tx < wide ? tx : wide - 4 + ((tx - wide) & 3);
+                const int y = ty < 0 ? ty & 3
+                              : ty < high ? ty : high - 4 + ((ty - high) & 3);
+                s_field_veil[at] = x == tx && y == ty
+                                       ? s_field_upper[at]
+                                       : Lufia2FieldMapTile(0, x, y);
+                s_field_upper[at] = 0;
+            }
+
             const int cell_x = tx >> 1, cell_y = ty >> 1;
             const bool inside = cell_x >= 0 && cell_y >= 0 &&
                                 cell_x < map.width && cell_y < map.height;
@@ -1403,12 +1431,14 @@ static bool CaptureField(const Ppu *ppu, const uint8_t *wram,
         memcpy(field->cgram, calm, sizeof calm);
     field->lower = s_field_lower;
     field->upper = s_field_upper;
+    field->veil = veil ? s_field_veil : NULL;
     field->facts = s_field_facts;
     field->lower_chars = (uint16_t)(((ppu->bgTileAdr >> 4) & 15u) << 12);
     field->upper_chars = (uint16_t)((ppu->bgTileAdr & 15u) << 12);
     field->map_id = map_id;
-    field->rooms = s_map_rooms;
-    if (s_map_rooms) {
+    /* No daylight comes down to a cave under the sea. */
+    field->rooms = s_map_rooms || veil;
+    if (field->rooms) {
         for (int y = 0; y < map.height; y++)
             for (int x = 0; x < map.width; x++)
                 s_field_hidden[y * map.width + x] =

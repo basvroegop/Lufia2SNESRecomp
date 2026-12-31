@@ -166,6 +166,14 @@ def find_pastes(m, words):
     raise SystemExit('the scene was built from another map than the ROM holds')
 
 
+def leave_out_upper(m):
+    """Under the sea the upper layer is water, which the game lays over the
+    scene itself: the scene has none of it (build_town.py's extras `veil`)."""
+    m.blocks = list(m.blocks) + [(0, 0, 0, 0)]
+    m.block_count = len(m.blocks)
+    m.cells[1][:] = [(c & ~l2maps.CELL_BLOCK) | (m.block_count - 1) for c in m.cells[1]]
+
+
 def paste(m, p):
     x0, x1, y0, y1, sx, sy = (v // 2 for v in p)
     for cells in m.cells:
@@ -313,7 +321,12 @@ def pack(rom_path, scene, model):
     at = f.tell()
     f.seek(count * (8 + TW * TH * 256), 1)
     f.seek(struct.unpack('<I', f.read(4))[0] * 40 + 12, 1)
-    pastes = find_pastes(m, np.frombuffer(f.read(TW * TH * 4), '<u2')) if (TW, TH) == (m.width * 2, m.height * 2) else []
+    words, pastes, veil = np.frombuffer(f.read(TW * TH * 4), '<u2'), [], False
+    if (TW, TH) == (m.width * 2, m.height * 2):
+        veil = not words[TW * TH:].any() and Rebuild(m).words[1].any()
+        if veil:
+            leave_out_upper(m)
+        pastes = find_pastes(m, words)
     f.seek(at)
     for p in pastes:
         paste(m, p)
@@ -329,9 +342,11 @@ def pack(rom_path, scene, model):
         # A see-through pixel has no colour.
         assert not (layers[-1][(layers[-1] >> 24) == 0]).any()
     report = []
-    # Version 2 only where it is needed: older games read version 1.
-    body = struct.pack('<5I', 2 if pastes else 1, map_id, TW, TH, crc)
-    if pastes:
+    # Versions 2 and 3 only where needed: older games read version 1.
+    body = struct.pack('<5I', 3 if veil else 2 if pastes else 1, map_id, TW, TH, crc)
+    if veil:
+        report.append('the upper layer left out')
+    if pastes or veil:
         body += struct.pack('<I', len(pastes)) + b''.join(struct.pack('<6H', *p) for p in pastes)
         report += ['pasted: tiles %d-%d x %d-%d from %d,%d' % p for p in pastes]
     body += recipes(r, layers, report)

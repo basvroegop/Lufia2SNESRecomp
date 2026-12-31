@@ -78,4 +78,5 @@ Lufia2VideoLayout Lufia2SelectVideoLayoutObserved(
     bool widescreen_requested,
     const Lufia2VideoObservation *observation);
 
+bool Lufia2SubmergedMap(const Ppu *ppu);
 const char *Lufia2VideoLayoutName(Lufia2VideoLayout layout);

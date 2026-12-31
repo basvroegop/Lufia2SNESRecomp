@@ -167,6 +167,10 @@ typedef struct Lufia2Hd2dField {
      * pixels lower than that it is now. */
     const uint16_t *water;
     int water_low;
+    /* Under the sea the upper layer is the water itself, mixed half and half
+     * into everything else, the sprites too: its words over the window. NULL
+     * on other maps. `upper` is then empty. */
+    const uint16_t *veil;
     /* On a mountain the lower layer is no ground but the land far off, which
      * goes by at a quarter of the map's pace: its words over the picture,
      * LUFIA2_HD2D_FAR_WIDE by LUFIA2_HD2D_FAR_HIGH tiles, and the pixel of
@@ -476,6 +480,9 @@ typedef struct Lufia2Hd2dGround {
      * while it stands still. */
     const uint8_t *water;
     int water_low;
+    /* The water everything is seen through (Lufia2Hd2dField's `veil`): its
+     * picture over the window, as `upper`, or NULL. */
+    const uint8_t *veil;
     /* The land far off, 8 pixels a tile, opaque (Lufia2Hd2dField's `far`),
      * or NULL. */
     const uint8_t *far;

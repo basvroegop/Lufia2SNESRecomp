@@ -282,6 +282,8 @@ static struct {
     unsigned plane_stack;        /* rows its tallest figure is carried up */
 
     /* A town in real 3D (lufia2_hd2d_town.h). */
+    GLuint veil_texture;         /* the sea a cave lies under, and where */
+    float veil_box[4];
     Program town_far;            /* the land far off, behind a mountain */
     GLuint far_texture;
     Program town, town_depth, town_actor, town_cast, town_contact;
@@ -1742,6 +1744,30 @@ static const char kBlitFragment[] =
     "  return f * f;\n" \
     "}\n" \
     "uniform vec4 u_flash;\n"   /* what is left of it; what is added */ \
+    /* The water everything is seen through under the sea, half and half as
+     * the game mixes it: one level sheet, whatever is under it, so that its
+     * pattern is not drawn out along a wall. Its place on the
+     * map and its size; its pattern, which comes back every 32 pixels, goes
+     * on past it. No water where the size is zero. */ \
+    "uniform sampler2D u_veil;\n" \
+    "uniform vec4 u_veil_box;\n" \
+    "vec3 through_veil(vec3 colour, vec3 p) {\n" \
+    "  const float level = 24.0;\n"   /* about the middle of the floors */ \
+    "  vec3 ray = p - u_eye;\n" \
+    "  if (ray.y < -1.0) p = u_eye + ray * ((level - u_eye.y) / ray.y);\n" \
+    "  vec2 at = vec2(p.x, p.z - p.y);\n" \
+    "  vec2 w = max(fwidth(at), vec2(1e-4));\n" \
+    "  at -= u_veil_box.xy;\n" \
+    "  vec2 base = floor(at - 0.5) + 0.5;\n" \
+    "  at = base + clamp((at - base - 0.5) / w + 0.5, 0.0, 1.0);\n" \
+    "  vec2 whole = floor((u_veil_box.zw - 1.0) / 32.0) * 32.0;\n" \
+    "  at = mix(at, mod(at - 0.5, whole) + 0.5,\n" \
+    "           vec2(greaterThan(abs(at - u_veil_box.zw * 0.5),\n" \
+    "                            u_veil_box.zw * 0.5 - 0.5)));\n" \
+    "  vec4 c = textureLod(u_veil, at / u_veil_box.zw, 0.0);\n" \
+    "  colour = mix(sqrt(max(colour, 0.0)), c.rgb, 0.5 * c.a);\n" \
+    "  return colour * colour;\n" \
+    "}\n" \
     "vec4 town_finish(vec3 colour, vec3 p) {\n" \
     "  vec2 at = gl_FragCoord.xy / u_target;\n" \
     "  float blur = 0.0;\n" \
@@ -1757,6 +1783,8 @@ static const char kBlitFragment[] =
     "        ? smoothstep(u_focus.y, u_focus.y + u_focus.z, off)\n" \
     "        : 0.8 * smoothstep(u_focus.y, u_focus.y + u_focus.z, -off));\n" \
     "  }\n" \
+    "  if (u_veil_box.z > 0.0)\n" \
+    "    colour = through_veil(colour, p);\n" \
     "  if (u_flash.x < 1.0 || u_flash.y + u_flash.z + u_flash.w > 0.0) {\n" \
     "    colour = min(sqrt(max(colour, 0.0)) * u_flash.x + u_flash.yzw, 1.0);\n" \
     "    colour *= colour;\n" \
@@ -1801,6 +1829,7 @@ static const char kTownVertex[] =
      * covers a sprite standing on it, as the game's picture does with the
      * beam. xyz the eye, w the share kept (1: as it is). */
     "uniform vec4 u_rim_pull;\n"
+    "uniform vec4 u_veil_box;\n"
     "out vec2 v_uv;\n"
     "flat out float v_tex;\n"
     "out vec3 v_n;\n"
@@ -1832,6 +1861,9 @@ static const char kTownVertex[] =
     "    p = vec3(a_pos.x, a_nrm.y - (a_pos.z - a_pos.y), a_nrm.y);\n"
     "    pull = true;\n"
     "  }\n"
+    /* Under the sea the land beyond the map is the rock round its caves, as
+     * high as their black tops (64). */
+    "  if (k == 10 && u_veil_box.z > 0.0) p += vec3(0.0, 63.5, 64.0);\n"
     /* A tree drawn as a sprite turns round its trunk to the eye. */
     "  bool sprite = k == 7;\n"
     "  if (sprite) {\n"
@@ -1888,6 +1920,11 @@ static const char kTownFragment[] =
     "bool within(vec2 t, vec4 box) {\n"
     "  return all(greaterThanEqual(t, box.xy)) && all(lessThan(t, box.zw));\n"
     "}\n"
+    /* Where nothing is: the backdrop, or the sea alone. */
+    "vec4 void_there(void) {\n"
+    "  vec4 sea = town_finish(vec3(0.0), v_wp);\n"
+    "  return vec4(u_veil_box.z > 0.0 ? sea.rgb : u_backdrop, sea.a);\n"
+    "}\n"
     "void main(void) {\n"
     "  if (u_walk_pass > 0.5 && (v_walk > 0.5) != (u_walk_pass > 1.5))\n"
     "    discard;\n"
@@ -1906,11 +1943,12 @@ static const char kTownFragment[] =
      * be, which is how the backdrop beside it shows (2026-12-29). */
     "  if (kind == 11) {\n"
     "    if (hidden_at(floor(v_n.xz))) discard;\n"
-    "    o_colour = vec4(u_backdrop, town_finish(vec3(0.0), v_wp).a);\n"
+    "    o_colour = void_there();\n"
     "    return;\n"
     "  }\n"
     /* Land beyond the map: forest far off, under the haze. */
     "  if (kind == 10) {\n"
+    "    if (u_veil_box.z > 0.0) { o_colour = void_there(); return; }\n"
     "    vec3 far = vec3(0.018, 0.040, 0.012);\n"
     "    if (u_plain < 0.5)\n"
     "      far *= sunshine(v_wp, vec3(0.0, 1.0, 0.0), false, false);\n"
@@ -1939,7 +1977,7 @@ static const char kTownFragment[] =
      * room not shown, it is the backdrop, as the void under a rim. */
     "  if (kind == 12 && (max(c.r, max(c.g, c.b)) < 0.07 ||\n"
     "                     hidden_at(floor(at)))) {\n"
-    "    o_colour = vec4(u_backdrop, town_finish(vec3(0.0), v_wp).a);\n"
+    "    o_colour = void_there();\n"
     "    return;\n"
     "  }\n"
     "  if (c.a < 0.5 || hidden_face(floor(at), kind == 1 || kind == 4, v_wp)) discard;\n"
@@ -1949,7 +1987,7 @@ static const char kTownFragment[] =
     "  float side = v_wp.x + 10.0 * sign(n.x);\n"
     "  if (kind == 1 && abs(n.x) > 0.9 && hidden_at(vec2(side, v_wp.z)) &&\n"
     "      hidden_at(vec2(side, v_wp.z - v_wp.y))) {\n"
-    "    o_colour = vec4(u_backdrop, town_finish(vec3(0.0), v_wp).a);\n"
+    "    o_colour = void_there();\n"
     "    return;\n"
     "  }\n"
     "  vec3 rgb = c.rgb / c.a;\n"
@@ -5013,6 +5051,30 @@ static void PerfEnd(Lufia2Hd2dPerfPart part, uint64_t from) {
     Lufia2Hd2dPerfAdd(part, from);
 }
 
+/* The water everything is seen through (Lufia2Hd2dGround's `veil`), as it is
+ * now, for SetTownLight. */
+static void TakeVeil(const Lufia2Hd2dGround *ground) {
+    memset(s_gl.veil_box, 0, sizeof s_gl.veil_box);
+    if (!s_gl.veil_texture) {
+        glGenTextures(1, &s_gl.veil_texture);
+        Bind(1, s_gl.veil_texture);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
+    Bind(1, s_gl.veil_texture);
+    if (!ground->veil)
+        return;
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)(ground->tiles_wide * 8u),
+                 (GLsizei)(ground->tiles_high * 8u), 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                 ground->veil);
+    s_gl.veil_box[0] = (float)(ground->map_x + ground->origin_x);
+    s_gl.veil_box[1] = (float)(ground->map_y + ground->origin_y);
+    s_gl.veil_box[2] = (float)(ground->tiles_wide * 8u);
+    s_gl.veil_box[3] = (float)(ground->tiles_high * 8u);
+}
+
 static void SetTownLight(const Program *p, const TownMat *mvp,
                          const float eye[3], const float haze[4],
                          const float focus[4], float lit, bool plain,
@@ -5051,6 +5113,8 @@ static void SetTownLight(const Program *p, const TownMat *mvp,
                                            s_gl.town_cast_px[1],
                                            sprites_cast ? 1.0f : 0.0f});
     Set1i(p, "u_cast_map", 4);
+    Set1i(p, "u_veil", 1);
+    glUniform4fv(Uniform(p, "u_veil_box"), 1, s_gl.veil_box);
 }
 
 /* The light of a room on `p`, or none (`room` false: the sun's). */
@@ -7031,6 +7095,7 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
     Bind(6, sun_map);
     Bind(7, s_gl.town_height);
     Bind(4, s_gl.town_cast_map ? s_gl.town_cast_map : sun_map);
+    TakeVeil(ground);
 
     glUseProgram(s_gl.town.id);
     SetTownLight(&s_gl.town, &mvp, eye, haze, focus, lit, plain,
@@ -7081,7 +7146,7 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
     glDrawArrays(GL_TRIANGLES, 0, (GLsizei)s_gl.town_surface_from);
     DrawFloods(town);
     DrawMovingWater(town);
-    if (!plain && !room && !ground->far)
+    if (!plain && !ground->far && (!room || ground->veil))
         glDrawArrays(GL_TRIANGLES, (GLint)s_gl.town_vertices,
                      TOWN_FAR_VERTICES);
 
