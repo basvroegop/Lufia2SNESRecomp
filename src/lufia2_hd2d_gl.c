@@ -283,7 +283,7 @@ static struct {
 
     /* A town in real 3D (lufia2_hd2d_town.h). */
     GLuint veil_texture;         /* the sea a cave lies under, and where */
-    float veil_box[4];
+    float veil_box[4], veil_mix[2];   /* its share; how high it lies */
     Program town_far;            /* the land far off, behind a mountain */
     GLuint far_texture;
     Program town, town_depth, town_actor, town_cast, town_contact;
@@ -1751,10 +1751,10 @@ static const char kBlitFragment[] =
      * on past it. No water where the size is zero. */ \
     "uniform sampler2D u_veil;\n" \
     "uniform vec4 u_veil_box;\n" \
+    "uniform vec2 u_veil_mix;\n"   /* its share; how high it lies */ \
     "vec3 through_veil(vec3 colour, vec3 p) {\n" \
-    "  const float level = 24.0;\n"   /* about the middle of the floors */ \
     "  vec3 ray = p - u_eye;\n" \
-    "  if (ray.y < -1.0) p = u_eye + ray * ((level - u_eye.y) / ray.y);\n" \
+    "  if (ray.y < -1.0) p = u_eye + ray * ((u_veil_mix.y - u_eye.y) / ray.y);\n" \
     "  vec2 at = vec2(p.x, p.z - p.y);\n" \
     "  vec2 w = max(fwidth(at), vec2(1e-4));\n" \
     "  at -= u_veil_box.xy;\n" \
@@ -1765,7 +1765,7 @@ static const char kBlitFragment[] =
     "           vec2(greaterThan(abs(at - u_veil_box.zw * 0.5),\n" \
     "                            u_veil_box.zw * 0.5 - 0.5)));\n" \
     "  vec4 c = textureLod(u_veil, at / u_veil_box.zw, 0.0);\n" \
-    "  colour = mix(sqrt(max(colour, 0.0)), c.rgb, 0.5 * c.a);\n" \
+    "  colour = mix(sqrt(max(colour, 0.0)), c.rgb, u_veil_mix.x * c.a);\n" \
     "  return colour * colour;\n" \
     "}\n" \
     "vec4 town_finish(vec3 colour, vec3 p) {\n" \
@@ -5074,6 +5074,10 @@ static void TakeVeil(const Lufia2Hd2dGround *ground) {
     s_gl.veil_box[1] = (float)(ground->map_y + ground->origin_y);
     s_gl.veil_box[2] = (float)(ground->tiles_wide * 8u);
     s_gl.veil_box[3] = (float)(ground->tiles_high * 8u);
+    s_gl.veil_mix[0] = ground->veil_share;
+    /* About the middle of the floors; on map CC it ends where the floor does,
+     * which is at 0: any higher and it would stick out over the front. */
+    s_gl.veil_mix[1] = ground->sprites_dry ? 0.0f : 24.0f;
 }
 
 static void SetTownLight(const Program *p, const TownMat *mvp,
@@ -5116,6 +5120,7 @@ static void SetTownLight(const Program *p, const TownMat *mvp,
     Set1i(p, "u_cast_map", 4);
     Set1i(p, "u_veil", 1);
     glUniform4fv(Uniform(p, "u_veil_box"), 1, s_gl.veil_box);
+    Set2f(p, "u_veil_mix", s_gl.veil_mix[0], s_gl.veil_mix[1]);
 }
 
 /* The light of a room on `p`, or none (`room` false: the sun's). */
@@ -7463,6 +7468,8 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
         Set4f(&s_gl.town_actor, "u_flash", 1.0f, 0.0f, 0.0f, 0.0f);
         SetTownLight(&s_gl.town_actor, &mvp, eye, haze, focus, lit, plain,
                      false);
+        if (ground->sprites_dry)   /* the game draws them over the water */
+            Set4f(&s_gl.town_actor, "u_veil_box", 0.0f, 0.0f, 0.0f, 0.0f);
         SetRoomLight(&s_gl.town_actor, room, view->time);
         Bind(0, s_gl.texture[1]);
         Set1i(&s_gl.town_actor, "u_actors", 0);

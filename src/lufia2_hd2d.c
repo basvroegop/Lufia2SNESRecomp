@@ -1285,11 +1285,24 @@ static void ReadFarView(const Ppu *ppu, Lufia2Hd2dField *field, int native_x) {
 
 /* The caves under the sea: the upper layer is water, half of the picture;
  * the other half is the lower layer with the sprites, which are on the sub
- * screen only. */
-static bool Submerged(const Ppu *ppu) {
-    return (ppu->screenEnabled[0] & 0x13u) == 0x03u &&
-           (ppu->screenEnabled[1] & 0x13u) == 0x12u &&
-           (ppu->cgadsub & 0xffu) == 0x41u && (ppu->cgwsel & 0xf2u) == 0x02u;
+ * screen only. On map CC they are on the main screen instead, untouched by
+ * the water (SpritesDry). */
+static bool SpritesDry(const Ppu *ppu) {
+    return (ppu->screenEnabled[0] & 0x13u) == 0x13u &&
+           (ppu->screenEnabled[1] & 0x13u) == 0x02u;
+}
+
+/* How much of the picture the water is; 0 on any other map. While the map
+ * flashes (ReadFlash) it is not mixed: it covers what is under it. */
+static float Submerged(const Ppu *ppu) {
+    if (SpritesDry(ppu) && (ppu->cgadsub & 0xffu) == 0x53u &&
+        !(ppu->cgwsel & 0xf2u))
+        return 1.0f;
+    return (((ppu->screenEnabled[0] & 0x13u) == 0x03u &&
+             (ppu->screenEnabled[1] & 0x13u) == 0x12u) || SpritesDry(ppu)) &&
+                   (ppu->cgadsub & 0xffu) == 0x41u &&
+                   (ppu->cgwsel & 0xf2u) == 0x02u
+               ? 0.5f : 0.0f;
 }
 
 static bool CaptureField(const Ppu *ppu, const uint8_t *wram,
@@ -1305,7 +1318,7 @@ static bool CaptureField(const Ppu *ppu, const uint8_t *wram,
                 : HasFarView(wram) &&
                       Lufia2Hd2dTownFor(wram[WRAM_MAP_ID]) != NULL;
     const bool veil =
-        !far && Submerged(ppu) &&
+        !far && Submerged(ppu) > 0.0f &&
         Lufia2Hd2dTownFor(loading ? shown_map : wram[WRAM_MAP_ID]) != NULL;
     if ((!far && (ppu->hScroll[1] != ppu->hScroll[0] ||
                   ppu->vScroll[1] != ppu->vScroll[0])) ||
@@ -1390,9 +1403,13 @@ static bool CaptureField(const Ppu *ppu, const uint8_t *wram,
                               : tx < wide ? tx : wide - 4 + ((tx - wide) & 3);
                 const int y = ty < 0 ? ty & 3
                               : ty < high ? ty : high - 4 + ((ty - high) & 3);
-                s_field_veil[at] = x == tx && y == ty
-                                       ? s_field_upper[at]
-                                       : Lufia2FieldMapTile(0, x, y);
+                /* No water over a cell that is not shown (the rock round the
+                 * room of map CC): the game has it empty there, not the
+                 * black that Lufia2FieldMapTile gives it. */
+                s_field_veil[at] =
+                    Lufia2FieldMapHidden(x >> 1, y >> 1) ? 0
+                    : x == tx && y == ty ? s_field_upper[at]
+                                         : Lufia2FieldMapTile(0, x, y);
                 s_field_upper[at] = 0;
             }
 
@@ -1432,6 +1449,8 @@ static bool CaptureField(const Ppu *ppu, const uint8_t *wram,
     field->lower = s_field_lower;
     field->upper = s_field_upper;
     field->veil = veil ? s_field_veil : NULL;
+    field->veil_share = Submerged(ppu);
+    field->sprites_dry = veil && SpritesDry(ppu);
     field->facts = s_field_facts;
     field->lower_chars = (uint16_t)(((ppu->bgTileAdr >> 4) & 15u) << 12);
     field->upper_chars = (uint16_t)((ppu->bgTileAdr & 15u) << 12);

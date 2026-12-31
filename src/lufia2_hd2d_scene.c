@@ -2996,6 +2996,8 @@ static void BuildField(const Lufia2Hd2dFrame *frame, Lufia2Hd2dScene *scene) {
     scene->ground.water = field->water ? s_water : NULL;
     scene->ground.water_low = field->water_low;
     scene->ground.veil = field->veil ? s_veil : NULL;
+    scene->ground.veil_share = field->veil_share;
+    scene->ground.sprites_dry = field->sprites_dry;
     scene->ground.far = field->far ? s_far : NULL;
     scene->ground.far_x = field->far_x;
     scene->ground.far_y = field->far_y;
