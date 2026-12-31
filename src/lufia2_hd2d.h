@@ -305,6 +305,8 @@ typedef struct Lufia2Hd2dActor {
     bool falls;                  /* a floor that gives way, or who is on it:
                                     `fallen` pixels down by now */
     int16_t fallen;
+    bool low;                    /* where there is a bridge: under it, or it
+                                    is not there */
     bool over;                   /* the tools' icons round the party: over
                                     all that stands, wherever they fly */
 } Lufia2Hd2dActor;

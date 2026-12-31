@@ -76,6 +76,8 @@ typedef struct Scene {
     float *tile_box;             /* six floats a tile; NULL without words */
     int16_t *stands;             /* five numbers a box; NULL without them */
     unsigned stand_count;
+    int16_t *bridges;
+    unsigned bridge_count;
     float *casters;              /* vertices of ten floats; NULL without them */
     unsigned cast_count;
     float *doors;                /* four floats a door; NULL without them */
@@ -138,6 +140,7 @@ static void Forget(Scene *scene) {
     free(scene->tile_drawn);
     free(scene->tile_box);
     free(scene->stands);
+    free(scene->bridges);
     free(scene->casters);
     free(scene->doors);
     free(scene->fires);
@@ -160,7 +163,7 @@ static void Forget(Scene *scene) {
     scene->upright_count = 0;
     scene->floods = NULL;
     scene->flood_count = 0;
-    scene->stand_count = scene->cast_count = scene->door_count = 0;
+    scene->bridge_count = scene->stand_count = scene->cast_count = scene->door_count = 0;
     scene->fire_count = scene->cut_count = 0;
     memset(scene->band, 0, sizeof scene->band);
     memset(&scene->seen, 0, sizeof scene->seen);
@@ -415,6 +418,19 @@ static bool Load(Scene *scene) {
                 scene->floods = NULL;
                 break;
             }
+            /* Which of STD1's boxes are bridges (BRG1). */
+            if (!memcmp(tag, "BRG1", 4) && n <= 256u && !scene->bridges) {
+                const size_t size = 5u * sizeof(int16_t);
+                scene->bridges = (int16_t *)malloc((size_t)n * size);
+                if (scene->bridges &&
+                    Take(scene->bridges, size, n, f) == n) {
+                    scene->bridge_count = n;
+                    continue;
+                }
+                free(scene->bridges);
+                scene->bridges = NULL;
+                break;
+            }
             break;
         }
     }
@@ -472,6 +488,8 @@ static bool Load(Scene *scene) {
     }
     town->stands = scene->stands;
     town->stand_count = scene->stand_count;
+    town->bridges = scene->bridges;
+    town->bridge_count = scene->bridge_count;
     town->casters = scene->casters;
     town->cast_count = scene->cast_count;
     town->doors = scene->doors;

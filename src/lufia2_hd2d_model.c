@@ -486,7 +486,7 @@ static bool MakeRest(uint8_t *out, Input *in, const Map *map) {
         static const struct { char tag[5]; uint8_t size; } kChunk[] = {
             {"STD1", 10}, {"CST1", 40}, {"DOR1", 16}, {"FIR1", 8},
             {"BND1", 4}, {"CUT1", 16}, {"UPR1", 8},
-            {"FLD1", 20},
+            {"FLD1", 20}, {"BRG1", 10},
         };
         const uint8_t *head = Take(in, 8);
         size_t size = 0;

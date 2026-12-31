@@ -2828,6 +2828,25 @@ static void HideUnder(const Lufia2Hd2dFrame *frame, Lufia2Hd2dScene *scene,
     }
 }
 
+/* Who is under a bridge and who on it, at the same place of the map: the game
+ * gives the upper layer's tiles priority over whom it is above. Nor does one
+ * stand on a bridge that is not there (now, or yet). */
+static void FindLow(const Lufia2Hd2dFrame *frame, Lufia2Hd2dScene *scene) {
+    const Lufia2Hd2dField *field = &frame->field;
+    const int wide = (int)field->tiles_wide, high = (int)field->tiles_high;
+    for (unsigned a = 0; a < scene->actor_count; a++) {
+        Lufia2Hd2dActor *actor = &scene->actor[a];
+        const int fx = (actor->x0 + actor->x1) / 2 - field->origin_x;
+        const int fy = actor->foot - 1 - field->origin_y;
+        actor->low = false;
+        if (fx < 0 || fy < 0 || fx >= wide * 8 || fy >= high * 8)
+            continue;
+        const unsigned word =
+            field->upper[(size_t)(fy >> 3) * (size_t)wide + (size_t)(fx >> 3)];
+        actor->low = (word & TILE_PRIORITY) || !(word & TILE_NUMBER);
+    }
+}
+
 /* A town or a dungeon: the map's two layers in colour, what of them stands,
  * the sprites, and whatever the game writes over the lot. */
 static void BuildField(const Lufia2Hd2dFrame *frame, Lufia2Hd2dScene *scene) {
@@ -3104,6 +3123,7 @@ static void BuildField(const Lufia2Hd2dFrame *frame, Lufia2Hd2dScene *scene) {
         FindPushedSlab(frame, scene, Lufia2Hd2dTownFor(field->map_id));
         FindFallingFloor(frame, scene);
         KeepBy(field);
+        FindLow(frame, scene);
         HideUnder(frame, scene, Lufia2Hd2dTownFor(field->map_id));
     }
 }

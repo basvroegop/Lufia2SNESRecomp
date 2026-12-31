@@ -4681,7 +4681,7 @@ static void PutTownTiles(const Lufia2Hd2dTown *town, int tx, int ty,
                          unsigned count,
                          const Lufia2Hd2dTilePatch *const *patches);
 static float TownStandLift(const Lufia2Hd2dTown *town, float map_x,
-                           float map_row);
+                           float map_row, bool low);
 
 enum { TOWN_RUN = 32 };         /* tiles side by side drawn at once */
 
@@ -5020,7 +5020,8 @@ static void EnsureRoom(const Lufia2Hd2dTown *town,
         /* On a raised floor (map 67) it is as much higher, and further to
          * the front than its row in the picture. */
         s_gl.room_door_floor[s_gl.room_door_count] =
-            fmaxf(TownStandLift(town, (d[0] + d[1]) * 0.5f, d[2] - 4.0f), 0.0f);
+            fmaxf(TownStandLift(town, (d[0] + d[1]) * 0.5f, d[2] - 4.0f, false),
+                  0.0f);
         memcpy(s_gl.room_doors[s_gl.room_door_count++], d, 4 * sizeof(float));
     }
     if (getenv("LUFIA2_HD2D_TOWN3D_LIGHTS")) {
@@ -5746,12 +5747,19 @@ static bool TownUnderWater(const Lufia2Hd2dTown *town, float map_x,
     return false;
 }
 
+static bool TownBridge(const Lufia2Hd2dTown *town, const int16_t *box) {
+    for (unsigned i = 0; i < town->bridge_count; i++)
+        if (!memcmp(town->bridges + (size_t)i * 5u, box, 5u * sizeof *box))
+            return true;
+    return false;
+}
+
 /* How high the floor is under feet that end on map row `map_row` (their
  * last row is the one above): the highest box of the scene's raised floors
  * (a podium) or sunk floors (a cave's pit, a negative height) that holds
- * them, 0 elsewhere. */
+ * them, 0 elsewhere. `low`: not on a bridge, but on what is under it. */
 static float TownStandLift(const Lufia2Hd2dTown *town, float map_x,
-                           float map_row) {
+                           float map_row, bool low) {
     float high = 0.0f;
     bool held = false;
     const float row = map_row - 1.0f;
@@ -5761,7 +5769,8 @@ static float TownStandLift(const Lufia2Hd2dTown *town, float map_x,
         const int16_t *box = town->stands + (size_t)i * 5u;
         if (map_x >= (float)box[0] && map_x < (float)box[1] &&
             row >= (float)box[2] && row < (float)box[3] &&
-            (!held || (float)box[4] > high)) {
+            (!held || (float)box[4] > high) &&
+            !(low && TownBridge(town, box))) {
             high = (float)box[4];
             held = true;
         }
@@ -5776,6 +5785,48 @@ static float TownStandLift(const Lufia2Hd2dTown *town, float map_x,
             high = top - row;
     }
     return high;
+}
+
+/* Whether the party is under the bridge it is at, not on it. */
+static bool TownPartyLow(const Lufia2Hd2dScene *scene) {
+    for (unsigned i = 0; i < scene->actor_count; i++)
+        if (scene->actor[i].owner == 1 && !scene->actor[i].loose)
+            return scene->actor[i].low;
+    return false;
+}
+
+/* A bridge that breaks under who stands on it: they fall straight down from
+ * it, and the game's picture of them goes down by as much as they fall. */
+static void TownDrop(const Lufia2Hd2dTown *town, const Lufia2Hd2dActor *actor,
+                     uint32_t serial, float map_x, float map_row,
+                     float *stand) {
+    enum { DEEP = 16 };
+    static struct {
+        float x, row, high;
+        uint32_t seen;
+        bool on, falls;
+    } kept[256];
+    if (!town->bridge_count || !actor->owner || actor->loose)
+        return;
+    const unsigned who = actor->owner;
+    const bool same = serial - kept[who].seen <= 2u &&
+                      fabsf(map_x - kept[who].x) < 4.0f &&
+                      map_row >= kept[who].row - 1.0f;
+    const bool falls = same && (kept[who].on || kept[who].falls) &&
+                       kept[who].high - *stand > (float)DEEP;
+    const float z = kept[who].row + kept[who].high;
+    kept[who].seen = serial;
+    if (falls && z - map_row > *stand) {
+        kept[who].falls = true;
+        *stand = z - map_row;
+        return;
+    }
+    kept[who].falls = false;
+    kept[who].x = map_x;
+    kept[who].row = map_row;
+    kept[who].high = *stand;
+    kept[who].on =
+        *stand > TownStandLift(town, map_x, map_row, true) + (float)DEEP;
 }
 
 /* The hook thrown aside: its chain and who it pulls go over what lies lower
@@ -5808,7 +5859,8 @@ static float TownHooked(const Lufia2Hd2dTown *town,
                 map_id = town->map_id;
                 held_row = *row;
                 held = TownStandLift(
-                    town, east + (float)(body->x0 + body->x1) * 0.5f, *row);
+                    town, east + (float)(body->x0 + body->x1) * 0.5f, *row,
+                    body->low);
             }
             seen = scene->serial;
             return fmaxf(held, 0.0f);
@@ -5917,7 +5969,7 @@ static bool TownFalls(const Lufia2Hd2dTown *town, const Lufia2Hd2dActor *actor,
         return false;
     }
     fall.seen = serial;
-    *floor = TownStandLift(town, map_x, fall.row);
+    *floor = TownStandLift(town, map_x, fall.row, false);
     *floor_z = fall.row + *floor;
     *stand = fmaxf(*floor_z - feet, *floor);
     return true;
@@ -6615,7 +6667,8 @@ static void MoveBalloon(const Lufia2Hd2dScene *scene,
             const float middle =
                 (float)ground->map_x + (float)(who->x0 + who->x1) * 0.5f;
             const float stand =
-                TownStandLift(town, middle, (float)ground->map_y + foot);
+                TownStandLift(town, middle, (float)ground->map_y + foot,
+                              who->low);
             const float p[3] = {
                 (float)ground->map_x + b.tip_x,
                 (foot - b.tip_y) * kTownUpright + stand,
@@ -6664,14 +6717,23 @@ static void MoveBalloon(const Lufia2Hd2dScene *scene,
  * step. */
 static float TownClimbed(const Lufia2Hd2dTown *town, const Lufia2Hd2dScene *scene,
                          const Lufia2Hd2dGround *ground) {
+    enum { TOWN_CLIMBS = 96 };
     static float high;
     static uint32_t seen;
     static unsigned map_id;
-    if (!ground->far)
-        return 0.0f;
+    if (!ground->far) {
+        /* Of rooms, only those that go up as high as a mountain does. */
+        int most = 0;
+        for (unsigned i = 0; i < town->stand_count; i++)
+            if (town->stands[(size_t)i * 5u + 4u] > most)
+                most = town->stands[(size_t)i * 5u + 4u];
+        if (most < TOWN_CLIMBS)
+            return 0.0f;
+    }
     const float to =
         TownStandLift(town, (float)ground->party_x + 8.0f,
-                      (float)ground->party_y + kTownPartyFeet);
+                      (float)ground->party_y + kTownPartyFeet,
+                      TownPartyLow(scene));
     const uint32_t frames = scene->serial - seen;
     if (map_id != town->map_id || frames > 30u || scene->brightness < 0.05f)
         high = to;
@@ -6892,9 +6954,11 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
                 const float high =
                     actor->falls ? -(float)actor->fallen
                     : y1 - y0 < 24.0f
-                        ? TownStandLift(town, pivot, south + y1)
-                        : fmaxf(fmaxf(TownStandLift(town, pivot, south + y0),
-                                      TownStandLift(town, pivot, south + y1)),
+                        ? TownStandLift(town, pivot, south + y1, false)
+                        : fmaxf(fmaxf(TownStandLift(town, pivot, south + y0,
+                                                    false),
+                                      TownStandLift(town, pivot, south + y1,
+                                                    false)),
                                 0.0f);
                 for (int c = 0; c < 4; c++) {
                     corner[c][1] = high + 0.2f;
@@ -6929,14 +6993,17 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
              * farther away; what flies over it stays up, only its shadow
              * goes down. */
             if (!aloft) {
-                stand = TownStandLift(town, pivot, south + foot);
+                stand = TownStandLift(town, pivot, south + foot, actor->low);
+                TownDrop(town, actor, scene->serial, pivot, south + foot,
+                         &stand);
                 /* In a door, on the floor before it: the wall over a pit is
                  * no ladder there. */
                 if (lintel >= 0.0f && stand < 0.0f)
                     stand = TownStandLift(
                         town, pivot,
                         south + foot +
-                            TownDoorLift(town, pivot, south + foot) + 1.0f);
+                            TownDoorLift(town, pivot, south + foot) + 1.0f,
+                        actor->low);
                 if (actor->falls && !plain)
                     stand = -(float)actor->fallen + 0.2f;
                 floor_y = stand;
@@ -6972,7 +7039,8 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
             /* The face stands on the floor before it, raised like it. */
             if (ahead > 0.0f)
                 ahead += fmaxf(TownStandLift(town, pivot,
-                                             south + foot + ahead + 4.0f),
+                                             south + foot + ahead + 4.0f,
+                                             actor->low),
                                0.0f);
             ahead -= fmaxf(raised, 0.0f);
             if (room && actor->owner == 1 && !actor->loose && !plain &&
@@ -7116,7 +7184,7 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
     {
         const float x = (float)ground->party_x + 8.0f;
         const float row = (float)ground->party_y + kTownPartyFeet;
-        const float high = TownStandLift(town, x, row);
+        const float high = TownStandLift(town, x, row, TownPartyLow(scene));
         const float feet[3] = {x, high, row + high};
         const float low = fmaxf(high, 0.0f) + 8.0f;
         const float open = room && !plain

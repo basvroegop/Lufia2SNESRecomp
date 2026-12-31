@@ -84,6 +84,9 @@ typedef struct Lufia2Hd2dTown {
      * the game's view does not change. NULL without them. */
     const int16_t *stands;
     unsigned stand_count;
+    /* Those of them that are bridges, under which one can walk. */
+    const int16_t *bridges;
+    unsigned bridge_count;
     /* What only throws shadow, never drawn: `cast_count` vertices of
      * LUFIA2_HD2D_TOWN_FLOATS, triangles. The front wall a room's front
      * rim stands for, at its full height, so the light from the front left
