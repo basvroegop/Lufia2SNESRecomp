@@ -2432,9 +2432,42 @@ static bool InUpright(unsigned tx, unsigned ty) {
 /* The picture of the pillar last seen standing, and of which map: while it
  * is pushed the game draws it as a sprite, told by this. */
 enum { PILLAR_WIDE = 16, PILLAR_HIGH = 32 };
-static uint8_t s_pillar[PILLAR_HIGH][PILLAR_WIDE][4];
+enum { PILLAR_LOOKS = 6 };       /* a statue looks one of four ways */
+static struct {
+    uint8_t pixel[PILLAR_HIGH][PILLAR_WIDE][4];
+    uint8_t kind;
+} s_pillar[PILLAR_LOOKS];
+static unsigned s_pillar_count;
 static int s_pillar_map = -1;
-static uint8_t s_pillar_kind;
+
+/* Keeps the look of what stands with its corner at a texel of the upper
+ * layer, unless it is known; gives back what kind of thing it is. */
+static uint8_t KeepPillar(const Lufia2Hd2dField *field, size_t tx, size_t ty) {
+    if (s_pillar_map != field->map_id) {
+        s_pillar_map = field->map_id;
+        s_pillar_count = 0;
+    }
+    static uint8_t look[PILLAR_HIGH][PILLAR_WIDE][4];
+    for (size_t y = 0; y < PILLAR_HIGH; y++)
+        memcpy(look[y],
+               s_upper + ((ty * 8u + y) * field->tiles_wide * 8u + tx * 8u) *
+                             4u,
+               sizeof look[y]);
+    for (unsigned i = 0; i < s_pillar_count; i++)
+        if (!memcmp(look, s_pillar[i].pixel, sizeof look))
+            return s_pillar[i].kind;
+    /* A pillar's top is flat, corner to corner; a statue's is a head. The
+     * pillar with legs, the ground between them, is no round one. */
+    const uint8_t kind = !look[0][0][3] && !look[0][PILLAR_WIDE - 1][3] ? 3
+                         : look[PILLAR_HIGH - 2][PILLAR_WIDE / 2][3] ? 1 : 2;
+    /* Full (a flash gives new looks): the oldest goes. */
+    if (s_pillar_count == PILLAR_LOOKS)
+        memmove(&s_pillar[0], &s_pillar[1],
+                (size_t)--s_pillar_count * sizeof s_pillar[0]);
+    memcpy(s_pillar[s_pillar_count].pixel, look, sizeof look);
+    s_pillar[s_pillar_count++].kind = kind;
+    return kind;
+}
 
 static void FindPushedPillar(const Lufia2Hd2dFrame *frame,
                              Lufia2Hd2dScene *scene) {
@@ -2449,22 +2482,24 @@ static void FindPushedPillar(const Lufia2Hd2dFrame *frame,
             actor->y1 - actor->y0 < PILLAR_HIGH - 2 ||
             actor->y1 - actor->y0 > PILLAR_HIGH)
             continue;
-        unsigned same = 0, all = 0;
-        for (int y = actor->y0; y < actor->y1; y++)
-            for (int x = actor->x0; x < actor->x1; x++) {
-                const uint8_t *was = s_pillar[y - y0][x - x0];
-                const uint8_t *is = ActorAt(x + actor->picture_dx,
-                                            y + actor->picture_dy);
-                if (!was[3])
-                    continue;
-                all++;
-                bool near = is[3] != 0;
-                for (int c = 0; near && c < 3; c++)
-                    near = abs(is[c] - was[c] * frame->brightness / 15) <= 24;
-                same += near;
-            }
-        if (all && same * 5u >= all * 4u)
-            actor->pillar = s_pillar_kind;
+        for (unsigned k = 0; k < s_pillar_count && !actor->pillar; k++) {
+            unsigned same = 0, all = 0;
+            for (int y = actor->y0; y < actor->y1; y++)
+                for (int x = actor->x0; x < actor->x1; x++) {
+                    const uint8_t *was = s_pillar[k].pixel[y - y0][x - x0];
+                    const uint8_t *is = ActorAt(x + actor->picture_dx,
+                                                y + actor->picture_dy);
+                    if (!was[3])
+                        continue;
+                    all++;
+                    bool near = is[3] != 0;
+                    for (int c = 0; near && c < 3; c++)
+                        near = abs(is[c] - was[c] * frame->brightness / 15) <= 24;
+                    same += near;
+                }
+            if (all && same * 5u >= all * 4u)
+            actor->pillar = s_pillar[k].kind;
+        }
     }
 }
 
@@ -2696,18 +2731,21 @@ static void StandUprights(const Lufia2Hd2dFrame *frame,
         scene->actor[added].picture_dx = (int16_t)(strip_x - x0);
         scene->actor[added].picture_dy = (int16_t)(strip_y - y0);
         if (wide == PILLAR_WIDE && high == PILLAR_HIGH &&
-            tight.x1 - tight.x0 == wide && tight.y1 - tight.y0 == high) {
-            for (int y = 0; y < high; y++)
-                memcpy(s_pillar[y],
-                       s_upper + (((size_t)s_upright[i].ty * 8u + (size_t)y) *
-                                      field->tiles_wide * 8u +
-                                  (size_t)s_upright[i].tx * 8u) * 4u,
-                       sizeof s_pillar[y]);
-            s_pillar_map = field->map_id;
-            /* The one with legs, the ground between them, is no round one. */
-            s_pillar_kind = s_pillar[PILLAR_HIGH - 2][PILLAR_WIDE / 2][3] ? 1 : 2;
-            scene->actor[added].pillar = s_pillar_kind;
-        }
+            tight.x1 - tight.x0 == wide && tight.y1 - tight.y0 == high)
+            scene->actor[added].pillar =
+                KeepPillar(field, s_upright[i].tx, s_upright[i].ty);
+        /* A statue's box has room at its side or under it: two of them so
+         * near that no more than a head of the farther shows have their
+         * boxes to themselves. */
+        else if (tight.x0 >= x0 && tight.x1 <= x0 + PILLAR_WIDE &&
+                 tight.x1 - tight.x0 >= PILLAR_WIDE - 2 &&
+                 tight.y0 <= y0 + 1 && high >= PILLAR_HIGH &&
+                 tight.y1 >= y0 + PILLAR_HIGH - 1 &&
+                 tight.y1 <= y0 + PILLAR_HIGH)
+            scene->actor[added].pillar =
+                KeepPillar(field, s_upright[i].tx, s_upright[i].ty);
+        else if (wide == PILLAR_WIDE && high == PILLAR_WIDE)
+            scene->actor[added].pillar = 4;
         strip_x += wide + 1;
     }
 }

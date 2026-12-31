@@ -6060,7 +6060,7 @@ static bool TownSinks(const Lufia2Hd2dTown *town, const Lufia2Hd2dScene *scene,
  * of sight from the game's eye: the dark square (rows 0-11) flat on top, the
  * head's front, a round shaft and a square foot. `at`: picture column of its
  * left edge, its foot in the world; `pic`: where column and row 0 are. */
-enum { PILLAR_QUADS = 64, MAX_PILLARS = 8, PILLAR_SHAFT = 6,
+enum { PILLAR_QUADS = 64, MAX_PILLARS = 16, PILLAR_SHAFT = 6,
        PILLAR_SIDES = 8 };
 
 static float *PillarQuad(float *out, const float p[4][3], const float uv[4][2],
@@ -6136,6 +6136,66 @@ static float *PutPillar(float *out, const float at[3], const float pic[2],
             out = PillarQuad(out, p, uv, pic, clip,
                              0.35f * (1.0f - cosf(middle)));
         }
+    return out;
+}
+
+/* A stone statue (maps A4, A5; user, 2026-12-31: "Geef ze een 3D-vorm"):
+ * a square foot, and on it a body that swells toward the viewer. As with the
+ * pillar every point takes the texel that falls on it from the game's eye,
+ * so from there it is the drawing. `head`: only its upper half shows, one
+ * that stands right before it has the rest; `at` is then where that half
+ * ends, a tile short of its foot. */
+static float *PutStatue(float *out, const float at[3], const float pic[2],
+                        bool head) {
+    enum { RINGS = 8, ACROSS = 8 };
+    static const float kDeep = 9.0f, kFoot = 10.0f;
+    /* Row of the picture, half its width there, how far it swells. */
+    static const float kBody[RINGS][3] = {
+        {0.0f, 4.5f, 0.5f},  {2.0f, 6.5f, 2.2f},  {5.0f, 7.5f, 3.4f},
+        {9.0f, 7.5f, 3.8f},  {13.0f, 7.5f, 3.8f}, {16.0f, 7.5f, 4.0f},
+        {19.0f, 7.5f, 4.2f}, {22.0f, 7.5f, 4.4f}};
+    const float clip[4] = {pic[0] + 0.5f, pic[1] + 0.5f, pic[0] + 15.5f,
+                           pic[1] + (head ? 15.5f : 31.5f)};
+    const float south = at[2] + (head ? 16.0f : 0.0f);
+    for (int r = 0; r + 1 < RINGS && !(head && kBody[r][0] >= 16.0f); r++)
+        for (int k = 0; k < ACROSS; k++) {
+            float p[4][3], uv[4][2];
+            for (int c = 0; c < 4; c++) {
+                const float *ring = kBody[r + (c >> 1)];
+                const float x = 2.0f * (float)(k + (c & 1));
+                const float off = fminf(fabsf(x - 8.0f) / ring[1], 1.0f);
+                const float z =
+                    -kDeep * 0.5f + ring[2] * sqrtf(1.0f - off * off);
+                p[c][0] = at[0] + x;
+                p[c][1] = at[1] + 32.0f + z - ring[0];
+                p[c][2] = south + z;
+                uv[c][0] = x;
+                uv[c][1] = ring[0];
+            }
+            const float aside = fabsf((float)k - 3.5f) / 3.5f;
+            out = PillarQuad(out, p, uv, pic, clip, 0.22f * aside * aside);
+        }
+    /* The foot: a front, two sides, a top of its own stone. */
+    for (int f = 0; f < 4 && !head; f++) {
+        float p[4][3], uv[4][2];
+        for (int c = 0; c < 4; c++) {
+            const float s = (float)(c & 1), t = (float)(c >> 1);
+            const float y = f == 3 ? kFoot - 0.5f : kFoot * (1.0f - t);
+            float x, z;
+            if (f == 0)
+                x = 16.0f * s, z = 0.0f;
+            else if (f == 3)
+                x = 2.0f + 12.0f * s, z = -kDeep * (1.0f - t);
+            else
+                x = f == 1 ? 1.0f : 15.0f, z = -kDeep * (1.0f - s);
+            p[c][0] = at[0] + x;
+            p[c][1] = at[1] + y;
+            p[c][2] = south + z;
+            uv[c][0] = f == 0 ? x : f == 3 ? 4.5f : 4.5f + 3.0f * s;
+            uv[c][1] = f == 3 ? 29.5f : 32.0f - y;
+        }
+        out = PillarQuad(out, p, uv, pic, clip, f ? 0.45f : 0.0f);
+    }
     return out;
 }
 
@@ -6895,12 +6955,16 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
                 const float at[3] = {pivot - 8.0f, raised,
                                      south + foot + raised};
                 const float pic[2] = {(x0 + x1) * 0.5f - 8.0f + dx,
-                                      y1 - 32.0f + dy};
-                pillar = PutPillar(pillar, at, pic, actor->pillar == 2);
+                                      y1 - (actor->pillar == 4 ? 16.0f
+                                                               : 32.0f) + dy};
+                pillar = actor->pillar >= 3
+                             ? PutStatue(pillar, at, pic, actor->pillar == 4)
+                             : PutPillar(pillar, at, pic, actor->pillar == 2);
                 pillar_count++;
                 /* Lower than its picture is. */
                 for (int c = 0; c < 4; c++)
-                    turned[c][1] = stand + (turned[c][1] - stand) * 0.66f;
+                    turned[c][1] = stand + (turned[c][1] - stand) *
+                                   (actor->pillar >= 3 ? 0.85f : 0.66f);
             } else {
                 out = PutQuad(out, corner, a, clip);
             }
