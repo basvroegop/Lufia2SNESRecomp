@@ -1085,14 +1085,17 @@ static bool RoomsChanging(const Ppu *ppu, const Lufia2FieldMap *map,
  * light is left, 1 for no dimming; `base` is the palette from before, and
  * stays so while it lasts. Taken for animation instead it would be drawn
  * into the tiles of the window of a map built in 3D, and be left in them.
- * What turns meanwhile in a row or two (water) is kept as it would be lit. */
+ * What turns meanwhile in a row or two (water) is kept as it would be lit.
+ * Some colours the menu leaves as they are (a row, half of another: maps 83
+ * and A4), and those say nothing of how far it dims. */
 static float ReadDimming(const uint16_t *now, uint16_t base[128], bool *dims) {
     enum { FROM = 16, ROWS = 3, TURNING = 2 };
     unsigned was_all = 0, is_all = 0, rows = 0, off_rows = 0;
     bool steps = true, same = true;
     for (unsigned i = FROM; i < 128u; i++) {
-        if ((base[i] ^ now[i]) & 0x7fffu)
-            rows |= 1u << (i >> 4);
+        if (!((base[i] ^ now[i]) & 0x7fffu))
+            continue;
+        rows |= 1u << (i >> 4);
         for (int c = 0; c < 3; c++) {
             const int was = base[i] >> (c * 5) & 31, is = now[i] >> (c * 5) & 31;
             was_all += (unsigned)was;
@@ -1113,6 +1116,8 @@ static float ReadDimming(const uint16_t *now, uint16_t base[128], bool *dims) {
     for (unsigned i = FROM; i < 128u; i++) {
         bool off = false;
         unsigned up = 0;
+        if (!((base[i] ^ now[i]) & 0x7fffu))
+            continue;
         for (int c = 0; c < 3; c++) {
             const int was = base[i] >> (c * 5) & 31, is = now[i] >> (c * 5) & 31;
             off = off || fabsf((float)was * share - (float)is) > 1.75f;
@@ -1122,7 +1127,7 @@ static float ReadDimming(const uint16_t *now, uint16_t base[128], bool *dims) {
         if (off) {
             off_rows |= 1u << (i >> 4);
             lit[i] = (uint16_t)up;
-        } else if ((base[i] ^ now[i]) & 0x7fffu) {
+        } else {
             same = false;
         }
     }
