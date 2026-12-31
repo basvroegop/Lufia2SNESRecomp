@@ -842,6 +842,7 @@ static int DrawApart(const Lufia2Hd2dFrame *frame, Lufia2Hd2dScene *scene) {
             break;
         }
     }
+    if (getenv("L2DBG")) for (unsigned i = 0; i < scene->actor_count; i++) { const Lufia2Hd2dActor *t=&scene->actor[i]; fprintf(stderr,"DBG %u %u k%d %d,%d-%d,%d foot %d loose %d own %d\n",frame->serial,i,t->kind,t->x0,t->y0,t->x1,t->y1,t->foot,t->loose,s_actor_owner[i]); }
     return strip_x;
 }
 
