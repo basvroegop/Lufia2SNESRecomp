@@ -5754,6 +5754,93 @@ static bool TownBridge(const Lufia2Hd2dTown *town, const int16_t *box) {
     return false;
 }
 
+/* Blocks of rock that slide off with who stands on one (map C7: four steps,
+ * that move out over the lava and go down into it). The game draws each with
+ * sprites, 48 wide: 32 rows of its top, 32 of its front. They stand in one
+ * line, each as high above the ground as its top is drawn above that line,
+ * and go straight down: so where the line is follows from how high the
+ * first one stood as they set off. */
+enum { RIDE_PARTS = 16, RIDE_WIDE = 48, RIDE_HIGH = 32 };
+typedef struct RidePart {
+    float x, row, high;     /* west edge, first row, height of the top */
+    bool front;
+} RidePart;
+static struct {
+    unsigned count, map_id;
+    float line;             /* where their north edge is, in the world */
+    uint32_t seen;
+    bool on;
+    RidePart part[RIDE_PARTS];
+    uint8_t of[LUFIA2_HD2D_MAX_ACTORS];     /* an actor's part + 1 */
+} s_ride;
+
+static float TownStandLift(const Lufia2Hd2dTown *town, float map_x,
+                           float map_row, bool low);
+
+static bool RidePiece(const Lufia2Hd2dActor *actor, int wide) {
+    return actor->kind == LUFIA2_HD2D_ACTOR_HERO && !actor->loose &&
+           !actor->over && actor->x1 - actor->x0 == wide &&
+           actor->y1 - actor->y0 == RIDE_HIGH;
+}
+
+static void TownRide(const Lufia2Hd2dTown *town, const Lufia2Hd2dScene *scene,
+                     const Lufia2Hd2dGround *ground) {
+    enum { LEAST = 6, STANDS = 16 };        /* parts; how high the first */
+    const bool same = s_ride.map_id == town->map_id &&
+                      scene->serial - s_ride.seen <= 4u;
+    s_ride.count = 0;
+    memset(s_ride.of, 0, sizeof s_ride.of);
+    for (unsigned i = 0; i < scene->actor_count; i++) {
+        const Lufia2Hd2dActor *west = &scene->actor[i];
+        if (!RidePiece(west, 16) || s_ride.count == RIDE_PARTS)
+            continue;
+        for (unsigned j = 0; j < scene->actor_count; j++) {
+            const Lufia2Hd2dActor *east = &scene->actor[j];
+            if (!RidePiece(east, 32) || east->x0 != west->x1 ||
+                east->y0 != west->y0 || s_ride.of[j])
+                continue;
+            RidePart *part = &s_ride.part[s_ride.count++];
+            part->x = (float)(ground->map_x + west->x0);
+            part->row = (float)(ground->map_y + west->y0);
+            s_ride.of[i] = s_ride.of[j] = (uint8_t)s_ride.count;
+            break;
+        }
+    }
+    const unsigned count = s_ride.count;
+    s_ride.count = 0;       /* till they are known, no floor of their own */
+    if (count < LEAST) {
+        memset(s_ride.of, 0, sizeof s_ride.of);
+        return;
+    }
+    if (!same) {
+        const RidePart *first = &s_ride.part[0];
+        for (unsigned p = 1; p < count; p++)
+            if (s_ride.part[p].row < first->row)
+                first = &s_ride.part[p];
+        const float high = TownStandLift(town, first->x + RIDE_WIDE * 0.5f,
+                                         first->row + RIDE_HIGH * 0.5f, false);
+        s_ride.on = high >= (float)STANDS;
+        s_ride.line = floorf((first->row + high) / 8.0f + 0.5f) * 8.0f;
+    }
+    s_ride.map_id = town->map_id;
+    s_ride.seen = scene->serial;
+    if (!s_ride.on) {
+        memset(s_ride.of, 0, sizeof s_ride.of);
+        return;
+    }
+    for (unsigned p = 0; p < count; p++) {
+        RidePart *part = &s_ride.part[p];
+        part->front = false;
+        for (unsigned q = 0; q < count; q++)
+            part->front = part->front ||
+                          (s_ride.part[q].x == part->x &&
+                           s_ride.part[q].row == part->row - RIDE_HIGH);
+        part->high = s_ride.line - part->row +
+                     (part->front ? (float)RIDE_HIGH : 0.0f);
+    }
+    s_ride.count = count;
+}
+
 /* How high the floor is under feet that end on map row `map_row` (their
  * last row is the one above): the highest box of the scene's raised floors
  * (a podium) or sunk floors (a cave's pit, a negative height) that holds
@@ -5763,6 +5850,13 @@ static float TownStandLift(const Lufia2Hd2dTown *town, float map_x,
     float high = 0.0f;
     bool held = false;
     const float row = map_row - 1.0f;
+    for (unsigned p = 0; p < s_ride.count; p++) {
+        const RidePart *part = &s_ride.part[p];
+        if (!part->front && s_ride.map_id == town->map_id &&
+            map_x >= part->x && map_x < part->x + RIDE_WIDE &&
+            row >= part->row && row < part->row + RIDE_HIGH)
+            return part->high;
+    }
     if (TownUnderWater(town, map_x, row))
         return 0.0f;
     for (unsigned i = 0; i < town->stand_count; i++) {
@@ -6900,6 +6994,7 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
     const char *look = getenv("LUFIA2_HD2D_TOWN3D_VIEW");
     const bool plain = look && !strcmp(look, "game");
 
+    TownRide(town, scene, ground);
     /* Where the party stands: the picture's middle column, its row. */
     const float climbed = plain ? 0.0f : TownClimbed(town, scene, ground);
     const float focus_point[3] = {
@@ -6970,7 +7065,7 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
     enum { MAX_OVER = 16 };
     static float over[MAX_OVER * QUAD_VERTICES * QUAD_FLOATS];
     int over_vertices = 0;
-    static float pillars[MAX_PILLARS * PILLAR_QUADS * QUAD_VERTICES *
+    static float pillars[(MAX_PILLARS + 1) * PILLAR_QUADS * QUAD_VERTICES *
                          QUAD_FLOATS];
     bool sprites_cast = false;
     static float contacts[MAX_QUADS * QUAD_VERTICES * QUAD_FLOATS];
@@ -6993,7 +7088,10 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
             const Lufia2Hd2dActor *actor = &scene->actor[i];
             const float x0 = (float)actor->x0, x1 = (float)actor->x1;
             const float y0 = (float)actor->y0, y1 = (float)actor->y1;
-            const float foot = (float)actor->foot;
+            /* Who rides such a block stands on it, on their own feet, and not
+             * before the pieces of it that they are drawn over. */
+            const float foot = s_ride.count && !actor->loose
+                                   ? y1 : (float)actor->foot;
             /* Where its pixels are: in its place, or drawn apart. */
             const float dx = (float)actor->picture_dx;
             const float dy = (float)actor->picture_dy;
@@ -7015,6 +7113,37 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
             }
             const float clip[4] = {x0 + dx + 0.5f, y0 + dy + 0.5f,
                                    x1 + dx - 0.5f, y1 + dy - 0.5f};
+            if (s_ride.of[i] && !plain) {
+                /* A block that slides: its top lies, its front and the two
+                 * sides, of the same stone, stand under that. */
+                const RidePart *part = &s_ride.part[s_ride.of[i] - 1u];
+                const bool west = x1 - x0 < 24.0f;
+                const float north = s_ride.line, side = west ? x0 : x1;
+                for (int c = 0; c < 4; c++) {
+                    corner[c][1] = part->high -
+                                   (part->front && c >> 1 ? RIDE_HIGH : 0.0f);
+                    corner[c][2] = north +
+                                   (part->front || c >> 1 ? RIDE_HIGH : 0.0f);
+                }
+                out = PutQuad(out, corner, a, clip);
+                cast = PutQuad(cast, corner, a, clip);
+                for (int k = 0; part->front && k < (west ? 2 : 1); k++) {
+                    const float pic[2] = {x0 + dx, y0 + dy};
+                    float p[4][3], uv[4][2];
+                    for (int c = 0; c < 4; c++) {
+                        const float along = (c & 1) ? x1 - x0 : 0.0f;
+                        p[c][0] = east + side;
+                        p[c][1] = part->high - (c >> 1 ? RIDE_HIGH : 0.0f);
+                        p[c][2] = north + (float)k * 16.0f + along;
+                        uv[c][0] = along;
+                        uv[c][1] = c >> 1 ? (float)RIDE_HIGH : 0.0f;
+                    }
+                    if (pillar + QUAD_VERTICES * QUAD_FLOATS <=
+                        pillars + sizeof pillars / sizeof *pillars)
+                        pillar = PillarQuad(pillar, p, uv, pic, clip, 0.35f);
+                }
+                continue;
+            }
             float stand = 0.0f, floor_y = 0.0f, floor_z = 0.0f;
             const bool aloft =
                 !plain && !actor->falls &&
