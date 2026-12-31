@@ -415,6 +415,28 @@ static unsigned GridTiles(const Lufia2Hd2dFrame *frame, const bool *used,
     return columns * rows;
 }
 
+/* On a map: does the game draw loose tile `behind` behind a body that it
+ * draws loose tile `before` in front of (its grid comes between the two in
+ * OAM)? Then they are no one thing, though they touch: of two bombs, or of
+ * the fires round one, those beyond Maxim came before his head (C4, C6). */
+static bool BodyBetween(const Lufia2Hd2dFrame *frame, const bool *gridded,
+                        unsigned before, unsigned behind) {
+    if (frame->kind != LUFIA2_HD2D_MAP)
+        return false;
+    const Lufia2Hd2dSprite *b = &frame->sprites[behind];
+    for (unsigned k = before + 1; k < behind; k++) {
+        const Lufia2Hd2dSprite *body = &frame->sprites[k];
+        /* The icons of the tools are no figure. */
+        if (frame->sprite_owner[k] > 40 && body->priority >= 3)
+            continue;
+        if (gridded[k] && b->x < body->x + body->width &&
+            body->x < b->x + b->width && b->y < body->y + body->height &&
+            body->y < b->y + b->height)
+            return true;
+    }
+    return false;
+}
+
 static void BuildActors(const Lufia2Hd2dFrame *frame,
                         Lufia2Hd2dScene *scene) {
     const int native_x = (int)frame->native_x;
@@ -463,7 +485,8 @@ static void BuildActors(const Lufia2Hd2dFrame *frame,
             if (!used[j] || gridded[j]) continue;
             const Lufia2Hd2dSprite *b = &frame->sprites[j];
             if (a->x <= b->x + b->width && b->x <= a->x + a->width &&
-                a->y <= b->y + b->height && b->y <= a->y + a->height)
+                a->y <= b->y + b->height && b->y <= a->y + a->height &&
+                !BodyBetween(frame, gridded, i, j))
                 parent[Root(parent, j)] = (uint8_t)Root(parent, i);
         }
     }
@@ -842,7 +865,6 @@ static int DrawApart(const Lufia2Hd2dFrame *frame, Lufia2Hd2dScene *scene) {
             break;
         }
     }
-    if (getenv("L2DBG")) for (unsigned i = 0; i < scene->actor_count; i++) { const Lufia2Hd2dActor *t=&scene->actor[i]; fprintf(stderr,"DBG %u %u k%d %d,%d-%d,%d foot %d loose %d own %d\n",frame->serial,i,t->kind,t->x0,t->y0,t->x1,t->y1,t->foot,t->loose,s_actor_owner[i]); }
     return strip_x;
 }
 
