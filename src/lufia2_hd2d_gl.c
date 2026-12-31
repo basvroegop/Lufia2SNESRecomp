@@ -283,7 +283,8 @@ static struct {
 
     /* A town in real 3D (lufia2_hd2d_town.h). */
     GLuint veil_texture;         /* the sea a cave lies under, and where */
-    float veil_box[4], veil_mix[2];   /* its share; how high it lies */
+    float veil_box[4], veil_mix[3];   /* its share; how high it lies; 1: a
+                                       * surface, all above it dry */
     Program town_far;            /* the land far off, behind a mountain */
     GLuint far_texture;
     Program town, town_depth, town_actor, town_cast, town_contact;
@@ -1751,7 +1752,28 @@ static const char kBlitFragment[] =
      * on past it. No water where the size is zero. */ \
     "uniform sampler2D u_veil;\n" \
     "uniform vec4 u_veil_box;\n" \
-    "uniform vec2 u_veil_mix;\n"   /* its share; how high it lies */ \
+    "uniform vec3 u_veil_mix;\n"   /* its share; how high it lies; 1: a \
+        * surface, and what stands above it is dry (map CD) */ \
+    /* Open water: a surface, all above it dry. Past its picture it goes on \
+     * with the nearest 32 pixels: farther in there may be a temple. */ \
+    "vec3 through_open_water(vec3 colour, vec3 p) {\n" \
+    "  bool dry = p.y > u_veil_mix.y + 0.01;\n" \
+    "  vec3 ray = p - u_eye;\n" \
+    "  if (ray.y < -1.0) p = u_eye + ray * ((u_veil_mix.y - u_eye.y) / ray.y);\n" \
+    "  vec2 at = vec2(p.x, p.z - p.y);\n" \
+    "  vec2 w = max(fwidth(at), vec2(1e-4));\n" \
+    "  at -= u_veil_box.xy;\n" \
+    "  vec2 base = floor(at - 0.5) + 0.5;\n" \
+    "  at = base + clamp((at - base - 0.5) / w + 0.5, 0.0, 1.0);\n" \
+    "  vec2 last = floor((u_veil_box.zw - 1.0) / 32.0) * 32.0 - 32.0;\n" \
+    "  at = mix(at, mod(at - 0.5, 32.0) + 0.5 + last * step(0.0, at),\n" \
+    "           vec2(greaterThan(abs(at - u_veil_box.zw * 0.5),\n" \
+    "                            u_veil_box.zw * 0.5 - 0.5)));\n" \
+    "  vec4 c = textureLod(u_veil, at / u_veil_box.zw, 0.0);\n" \
+    "  if (dry) return colour;\n"   /* only now: fwidth needs all pixels */ \
+    "  colour = mix(sqrt(max(colour, 0.0)), c.rgb, u_veil_mix.x * c.a);\n" \
+    "  return colour * colour;\n" \
+    "}\n" \
     "vec3 through_veil(vec3 colour, vec3 p) {\n" \
     "  vec3 ray = p - u_eye;\n" \
     "  if (ray.y < -1.0) p = u_eye + ray * ((u_veil_mix.y - u_eye.y) / ray.y);\n" \
@@ -1784,7 +1806,8 @@ static const char kBlitFragment[] =
     "        : 0.8 * smoothstep(u_focus.y, u_focus.y + u_focus.z, -off));\n" \
     "  }\n" \
     "  if (u_veil_box.z > 0.0)\n" \
-    "    colour = through_veil(colour, p);\n" \
+    "    colour = u_veil_mix.z > 0.5 ? through_open_water(colour, p)\n" \
+    "                                : through_veil(colour, p);\n" \
     "  if (u_flash.x < 1.0 || u_flash.y + u_flash.z + u_flash.w > 0.0) {\n" \
     "    colour = min(sqrt(max(colour, 0.0)) * u_flash.x + u_flash.yzw, 1.0);\n" \
     "    colour *= colour;\n" \
@@ -1830,6 +1853,7 @@ static const char kTownVertex[] =
      * beam. xyz the eye, w the share kept (1: as it is). */
     "uniform vec4 u_rim_pull;\n"
     "uniform vec4 u_veil_box;\n"
+    "uniform vec3 u_veil_mix;\n"
     "out vec2 v_uv;\n"
     "flat out float v_tex;\n"
     "out vec3 v_n;\n"
@@ -1862,8 +1886,8 @@ static const char kTownVertex[] =
     "    pull = true;\n"
     "  }\n"
     /* Under the sea the land beyond the map is the rock round its caves, as
-     * high as their black tops (64). */
-    "  if (k == 10 && u_veil_box.z > 0.0) p += vec3(0.0, 63.5, 64.0);\n"
+     * high as their black tops (64); round open water nothing rises. */
+    "  if (k == 10 && u_veil_box.z > 0.0 && u_veil_mix.z < 0.5) p += vec3(0.0, 63.5, 64.0);\n"
     /* A tree drawn as a sprite turns round its trunk to the eye. */
     "  bool sprite = k == 7;\n"
     "  if (sprite) {\n"
@@ -5078,6 +5102,7 @@ static void TakeVeil(const Lufia2Hd2dGround *ground) {
     /* About the middle of the floors; on map CC it ends where the floor does,
      * which is at 0: any higher and it would stick out over the front. */
     s_gl.veil_mix[1] = ground->sprites_dry ? 0.0f : 24.0f;
+    s_gl.veil_mix[2] = ground->open_water ? 1.0f : 0.0f;
 }
 
 static void SetTownLight(const Program *p, const TownMat *mvp,
@@ -5120,7 +5145,7 @@ static void SetTownLight(const Program *p, const TownMat *mvp,
     Set1i(p, "u_cast_map", 4);
     Set1i(p, "u_veil", 1);
     glUniform4fv(Uniform(p, "u_veil_box"), 1, s_gl.veil_box);
-    Set2f(p, "u_veil_mix", s_gl.veil_mix[0], s_gl.veil_mix[1]);
+    Set3f(p, "u_veil_mix", s_gl.veil_mix);
 }
 
 /* The light of a room on `p`, or none (`room` false: the sun's). */

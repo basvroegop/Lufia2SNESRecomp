@@ -185,7 +185,9 @@ Lufia2VideoLayout Lufia2SelectVideoLayout(
 /* The caves under the sea: BG1 is water, mixed half and half with the map and
    the sprites, which come from the sub screen (0F/12). In the cave to the
    shrine (map CC, 1F/02) the sprites are on the main screen, over the water.
-   A flash there mixes a fixed colour into both layers for a while (53/00).
+   At the shrine (maps CD and CE, 16/01) the water is on the sub screen and
+   goes into the lower layer only.
+   A flash mixes a fixed colour into both layers for a while (53/00).
    The wider picture has no margins for that, but an HD-2D scene does. */
 bool Lufia2SubmergedMap(const Ppu *ppu) {
     if (!ppu)
@@ -194,7 +196,9 @@ bool Lufia2SubmergedMap(const Ppu *ppu) {
     const bool dry = ppu->screenEnabled[0] == 0x1f && ppu->screenEnabled[1] == 0x02;
     const bool sea = ppu->cgwsel == 2 && ppu->cgadsub == 0x41;
     const bool flash = ppu->cgwsel == 0 && ppu->cgadsub == 0x53;
-    return ((wet && sea) || (dry && (sea || flash))) && !PPU_forcedBlank(ppu) && PPU_mode(ppu) == 1 &&
+    const bool shrine = ppu->screenEnabled[0] == 0x16 && ppu->screenEnabled[1] == 0x01 &&
+                        ((ppu->cgwsel == 2 && ppu->cgadsub == 0x42) || flash);
+    return ((wet && sea) || (dry && (sea || flash)) || shrine) && !PPU_forcedBlank(ppu) && PPU_mode(ppu) == 1 &&
            ppu->bgTileAdr == 0x1144 &&
            (ppu->bgXsc[0] & 3) == 0 && (ppu->bgXsc[1] & 3) == 0;
 }

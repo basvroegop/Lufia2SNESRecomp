@@ -1143,6 +1143,8 @@ static float ReadDimming(const uint16_t *now, uint16_t base[128], bool *dims) {
     return share;
 }
 
+static bool OpenWater(const Ppu *ppu);
+
 /* The two ways the game flashes the map while the figures stay as they are
  * (user, 2026-12-30: "Flitsen toevoegen zoals in het origineel"): a fixed
  * colour mixed into both layers, dying out (the ruby that turns into a
@@ -1221,7 +1223,10 @@ static void ReadFlash(const Ppu *ppu, unsigned map_id, uint32_t serial,
         fixed = line->fixedColor;
         mixed = serial;
     }
-    if (serial - mixed > FLASH_FADES || !fixed ||
+    /* At the shrine it is a flash for as long as the water makes way for it,
+     * the dark between two of them as well. */
+    const bool shrine = OpenWater(line) && (line->cgadsub & 0x03u) == 0x03u;
+    if ((!shrine && (serial - mixed > FLASH_FADES || !fixed)) ||
         (line->cgadsub & 0x83u) != 0x03u || (line->cgwsel & 0x32u))
         return;
     for (unsigned y = 32; y < LUFIA2_HD2D_HEIGHT; y += 32) {
@@ -1283,18 +1288,32 @@ static void ReadFarView(const Ppu *ppu, Lufia2Hd2dField *field, int native_x) {
                    (float)(ppu->vScroll[0] & 3u) * 0.25f;
 }
 
+enum { MAP_SHRINE = 0xcd };
+
 /* The caves under the sea: the upper layer is water, half of the picture;
  * the other half is the lower layer with the sprites, which are on the sub
  * screen only. On map CC they are on the main screen instead, untouched by
- * the water (SpritesDry). */
+ * the water (SpritesDry). At the shrine (maps CD and CE) it is the other way
+ * round: the lower layer and the sprites on the main screen, the water on the
+ * sub screen, mixed into the lower layer only (OpenWater). During a flash
+ * a fixed colour takes its place, and there is no water at all. */
+static bool OpenWater(const Ppu *ppu) {
+    return (ppu->screenEnabled[0] & 0x13u) == 0x12u &&
+           (ppu->screenEnabled[1] & 0x13u) == 0x01u &&
+           (((ppu->cgadsub & 0xffu) == 0x42u && (ppu->cgwsel & 0xf2u) == 0x02u) ||
+            ((ppu->cgadsub & 0xffu) == 0x53u && !(ppu->cgwsel & 0xf2u)));
+}
+
 static bool SpritesDry(const Ppu *ppu) {
-    return (ppu->screenEnabled[0] & 0x13u) == 0x13u &&
-           (ppu->screenEnabled[1] & 0x13u) == 0x02u;
+    return OpenWater(ppu) || ((ppu->screenEnabled[0] & 0x13u) == 0x13u &&
+                              (ppu->screenEnabled[1] & 0x13u) == 0x02u);
 }
 
 /* How much of the picture the water is; 0 on any other map. While the map
  * flashes (ReadFlash) it is not mixed: it covers what is under it. */
 static float Submerged(const Ppu *ppu) {
+    if (OpenWater(ppu))
+        return (ppu->cgadsub & 0xffu) == 0x42u ? 0.5f : 0.0f;
     if (SpritesDry(ppu) && (ppu->cgadsub & 0xffu) == 0x53u &&
         !(ppu->cgwsel & 0xf2u))
         return 1.0f;
@@ -1318,7 +1337,7 @@ static bool CaptureField(const Ppu *ppu, const uint8_t *wram,
                 : HasFarView(wram) &&
                       Lufia2Hd2dTownFor(wram[WRAM_MAP_ID]) != NULL;
     const bool veil =
-        !far && Submerged(ppu) > 0.0f &&
+        !far && (Submerged(ppu) > 0.0f || OpenWater(ppu)) &&
         Lufia2Hd2dTownFor(loading ? shown_map : wram[WRAM_MAP_ID]) != NULL;
     if ((!far && (ppu->hScroll[1] != ppu->hScroll[0] ||
                   ppu->vScroll[1] != ppu->vScroll[0])) ||
@@ -1399,10 +1418,17 @@ static bool CaptureField(const Ppu *ppu, const uint8_t *wram,
                 /* Its pattern comes back every four tiles; past the map's
                  * edges it goes on. */
                 const int wide = map.width * 2, high = map.height * 2;
-                const int x = tx < 0 ? tx & 3
-                              : tx < wide ? tx : wide - 4 + ((tx - wide) & 3);
+                int x = tx < 0 ? tx & 3
+                        : tx < wide ? tx : wide - 4 + ((tx - wide) & 3);
                 const int y = ty < 0 ? ty & 3
                               : ty < high ? ty : high - 4 + ((ty - high) & 3);
+                /* The shrine keeps the bridge that appears later in the
+                 * corner of its own map, three cells by five, with a hole in
+                 * the water: water as on the other side there. So too
+                 * behind the shrine, which stands at the map's edge. */
+                if (OpenWater(ppu) && map_id == MAP_SHRINE &&
+                    (ty < 0 || (x < 6 && y < 10)))
+                    x = wide - 4 + ((x - wide) & 3);
                 /* No water over a cell that is not shown (the rock round the
                  * room of map CC): the game has it empty there, not the
                  * black that Lufia2FieldMapTile gives it. */
@@ -1451,6 +1477,7 @@ static bool CaptureField(const Ppu *ppu, const uint8_t *wram,
     field->veil = veil ? s_field_veil : NULL;
     field->veil_share = Submerged(ppu);
     field->sprites_dry = veil && SpritesDry(ppu);
+    field->open_water = veil && OpenWater(ppu);
     field->facts = s_field_facts;
     field->lower_chars = (uint16_t)(((ppu->bgTileAdr >> 4) & 15u) << 12);
     field->upper_chars = (uint16_t)((ppu->bgTileAdr & 15u) << 12);

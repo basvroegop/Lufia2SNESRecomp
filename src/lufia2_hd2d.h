@@ -170,10 +170,12 @@ typedef struct Lufia2Hd2dField {
     /* Under the sea the upper layer is the water itself, mixed half and half
      * into everything else, the sprites too: its words over the window. NULL
      * on other maps. `upper` is then empty. `sprites_dry`: all but the
-     * sprites, which the game draws over the water (map CC). */
+     * sprites, which the game draws over the water (map CC). `open_water`:
+     * the water is a surface, and what stands above it stays dry (map CD). */
     const uint16_t *veil;
     float veil_share;   /* how much of the mix it is: a half, or all */
     bool sprites_dry;
+    bool open_water;
     /* On a mountain the lower layer is no ground but the land far off, which
      * goes by at a quarter of the map's pace: its words over the picture,
      * LUFIA2_HD2D_FAR_WIDE by LUFIA2_HD2D_FAR_HIGH tiles, and the pixel of
@@ -488,11 +490,12 @@ typedef struct Lufia2Hd2dGround {
     const uint8_t *water;
     int water_low;
     /* The water everything is seen through (Lufia2Hd2dField's `veil`): its
-     * picture over the window, as `upper`, or NULL; and whether the sprites
-     * stay out of it. */
+     * picture over the window, as `upper`, or NULL; whether the sprites
+     * stay out of it, and whether all that is above it does. */
     const uint8_t *veil;
     float veil_share;   /* how much of the mix it is: a half, or all */
     bool sprites_dry;
+    bool open_water;
     /* The land far off, 8 pixels a tile, opaque (Lufia2Hd2dField's `far`),
      * or NULL. */
     const uint8_t *far;
