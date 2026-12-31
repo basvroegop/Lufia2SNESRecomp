@@ -782,7 +782,12 @@ static const char kPlaneBakeFragment[] =
     "    rows = mix(rows, there.r > 0.75 ? there.b * 255.0 / 64.0 : 0.0,\n"
     "               abs(t));\n"
     "  }\n"
-    "  float stands = entry.a * step(0.25, here.r);\n"
+    /* On the mossy mountain the greens stand too, and the trees behind it,
+     * of half alpha, do not: see MOSS_BLOCK. */
+    "  bool mossy = abs(here.r * 255.0 - 160.0) < 1.0;\n"
+    "  bool figure = mossy ? entry.a < 0.25 || entry.a > 0.75\n"
+    "                      : entry.a > 0.25;\n"
+    "  float stands = figure ? step(0.25, here.r) : 0.0;\n"
     "  o_colour = vec4(entry.rgb,\n"
     "                  stands * (1.0 + floor(rows * 64.0 + 0.5)) / 255.0);\n"
     "}\n";
@@ -2855,9 +2860,19 @@ enum {
      * data tells it from a house, so it is named here. */
     STAIRS_FIRST = 198,
     STAIRS_BELOW = 16,
+    /* The mossy mountain is drawn in the greens of the lawn, which would
+     * leave holes in it, and stands in a forest that must not go up with
+     * it. Its characters are used for nothing else. */
+    MOSS_BLOCK = 160,
+    FOREST_CHARACTER = 126,
     /* Rows a figure may be carried up by the rows below it. */
     WORLD_STACK = 2,
 };
+
+static bool Mossy(unsigned tile) {
+    return tile == 32u || tile == 33u || tile == 48u || tile == 49u ||
+           (tile >= 128u && tile < 132u) || (tile >= 144u && tile < 148u);
+}
 
 /* The game says what kind of terrain a block is, not which of its pixels
  * are the peak, the tree or the village and which the ground they stand on.
@@ -2948,8 +2963,8 @@ static unsigned Bits(unsigned value) {
 }
 
 /* One texel per block for the bake and the ray walk. Red: nothing stands
- * (0), an opening in the ground (32), figures stand (128), or stand and are
- * mountains (255). Blue: how many
+ * (0), an opening in the ground (32), figures stand (128), the mossy
+ * mountain does (160), or figures stand and are mountains (255). Blue: how many
  * rows below carry this one, in 64ths of 255. Alpha: the block holds a
  * figure (255) or lies beside one that does (128), which is as far as
  * shadows are thrown. Green: zero where no figure stands within reach, which
@@ -2992,6 +3007,8 @@ static unsigned UploadBlocks(const Lufia2Hd2dPlane *plane,
                 facts[tiles[plane->tiles_wide]].flat ||
                 facts[tiles[plane->tiles_wide + 1u]].flat)
                 stands = 32u;
+            if (Mossy(tiles[plane->tiles_wide]))
+                stands = MOSS_BLOCK;
             texels[AT(x, y) * 4u] = stands;
             figure[AT(x, y)] =
                 stands >= 128u &&
@@ -3013,8 +3030,16 @@ static unsigned UploadBlocks(const Lufia2Hd2dPlane *plane,
                 const size_t here = AT(x, y), below = AT(x, y + 1);
                 const uint8_t class = terrain[here];
                 if (!figure[here] || !figure[below] ||
-                    class != terrain[below] || class == TERRAIN_FOREST ||
                     texels[below * 4u + 2u] != pass * 64u)
+                    continue;
+                if (texels[here * 4u] == MOSS_BLOCK &&
+                    texels[below * 4u] == MOSS_BLOCK) {
+                    texels[here * 4u + 2u] = (uint8_t)((pass + 1u) * 64u);
+                    if (tallest < pass + 1u)
+                        tallest = pass + 1u;
+                    continue;
+                }
+                if (class != terrain[below] || class == TERRAIN_FOREST)
                     continue;
                 const uint8_t *upper =
                     plane->tiles + (size_t)(y * 2u + 1u) * plane->tiles_wide +
@@ -3123,14 +3148,18 @@ static bool EnsurePlane(const Lufia2Hd2dPlane *plane) {
 
     uint8_t ground[LUFIA2_HD2D_PLANE_COLOURS];
     uint8_t palette[LUFIA2_HD2D_PLANE_COLOURS][4];
-    if (relief)
+    uint8_t trees[LUFIA2_HD2D_PLANE_COLOURS] = {0};
+    if (relief) {
         FindGround(plane, ground);
+        for (unsigned i = 0; i < 64u; i++)
+            trees[plane->chars[FOREST_CHARACTER * 64u + i]] = 1;
+    }
     for (unsigned i = 0; i < LUFIA2_HD2D_PLANE_COLOURS; i++) {
         const unsigned colour = plane->cgram[i];
         palette[i][0] = (uint8_t)((colour & 0x1fu) * 255u / 31u);
         palette[i][1] = (uint8_t)(((colour >> 5) & 0x1fu) * 255u / 31u);
         palette[i][2] = (uint8_t)(((colour >> 10) & 0x1fu) * 255u / 31u);
-        palette[i][3] = relief && !ground[i] ? 255u : 0u;
+        palette[i][3] = !relief || ground[i] ? 0u : trees[i] ? 128u : 255u;
     }
 
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);

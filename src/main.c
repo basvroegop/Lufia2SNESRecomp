@@ -3894,6 +3894,14 @@ int main(int argc, char **argv) {
                                  (unsigned)s_frame_width, SNES_HEIGHT);
             DevDumpHd2d(Lufia2DevScriptRequest(frame_counter, "layers"));
             {
+                const char *state =
+                    Lufia2DevScriptRequest(frame_counter, "save");
+                if (state)
+                    fprintf(stderr, "[dev-script] frame %u: save %s: %s\n",
+                            frame_counter, state,
+                            RtlSaveSnapshot(state) ? "ok" : "could not");
+            }
+            {
                 const char *wram =
                     Lufia2DevScriptRequest(frame_counter, "wram");
                 FILE *file = wram ? fopen(wram, "wb") : NULL;

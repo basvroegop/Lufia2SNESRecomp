@@ -21,6 +21,7 @@ typedef enum DevKind {
     DEV_PPU,
     DEV_POKE,
     DEV_LOAD,            /* a copy of a save state */
+    DEV_SAVE,            /* a new save state, to a file of its own */
     DEV_QUIT,
     DEV_MAPS,            /* "maps on|off", as F8 */
 } DevKind;
@@ -139,8 +140,8 @@ bool Lufia2DevScriptInit(void) {
                           : verb[0] == 'l' ? DEV_LAYERS
                           : verb[0] == 'w' ? DEV_WRAM : DEV_PPU;
             snprintf(command->path, sizeof command->path, "%s", a);
-        } else if (!strcmp(verb, "load")) {
-            command->kind = DEV_LOAD;
+        } else if (!strcmp(verb, "load") || !strcmp(verb, "save")) {
+            command->kind = verb[0] == 'l' ? DEV_LOAD : DEV_SAVE;
             snprintf(command->path, sizeof command->path, "%s", a);
         } else if (!strcmp(verb, "poke")) {
             command->kind = DEV_POKE;
@@ -228,6 +229,7 @@ const char *Lufia2DevScriptRequest(uint32_t frame, const char *verb) {
                        : !strcmp(verb, "layers") ? DEV_LAYERS
                        : !strcmp(verb, "wram") ? DEV_WRAM
                        : !strcmp(verb, "load") ? DEV_LOAD
+                       : !strcmp(verb, "save") ? DEV_SAVE
                        : !strcmp(verb, "ppu") ? DEV_PPU : DEV_SHOT;
     for (unsigned i = 0; i < s_command_count; i++) {
         const DevCommand *command = &s_commands[i];
