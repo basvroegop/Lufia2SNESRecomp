@@ -5630,6 +5630,14 @@ static void PutTownTile(const Lufia2Hd2dTown *town, int tx, int ty,
     PutTownTiles(town, tx, ty, 1, &patch);
 }
 
+/* The words a tile is known by from now on. What stands on it hides who is
+ * behind it by itself: it is no wall drawn over them. */
+static uint32_t TownShows(const Lufia2Hd2dTilePatch *patch) {
+    const unsigned upper =
+        patch->stands ? patch->upper_word & ~0x2000u : patch->upper_word;
+    return ((uint32_t)patch->lower_word << 16) | upper;
+}
+
 /* Whether the game shows another tile here than the scene was built from. An
  * empty upper tile that only turned its priority bit looks the same: a bomb
  * that opens a wall does that to the row over the hole. */
@@ -6697,8 +6705,7 @@ static void PatchTown(const Lufia2Hd2dTown *town,
             const size_t t =
                 (size_t)q->tile_y * town->tiles_wide + (size_t)q->tile_x;
             s_gl.town_asked[t] = frame;
-            s_gl.town_shown[t] = ((uint32_t)q->lower_word << 16) |
-                                 q->upper_word;
+            s_gl.town_shown[t] = TownShows(q);
             TownEdge(town, t, q);
             if (fresh)
                 TownStale(town, t);
@@ -6717,14 +6724,14 @@ static void PatchTown(const Lufia2Hd2dTown *town,
         const Lufia2Hd2dTilePatch *p = &ground->patches[j];
         anew += s_gl.town_shown[(size_t)p->tile_y * town->tiles_wide +
                                 (size_t)p->tile_x] !=
-                (((uint32_t)p->lower_word << 16) | p->upper_word);
+                TownShows(p);
     }
     const bool hold = black && !fresh && anew > HALF_LOADED;
     for (unsigned j = 0; j < ground->patch_count; j++) {
         const Lufia2Hd2dTilePatch *p = &ground->patches[j];
         const size_t t =
             (size_t)p->tile_y * town->tiles_wide + (size_t)p->tile_x;
-        const uint32_t now = ((uint32_t)p->lower_word << 16) | p->upper_word;
+        const uint32_t now = TownShows(p);
         s_gl.town_asked[t] = frame;
         if (s_gl.town_shown[t] == now ? !p->animated : hold)
             continue;

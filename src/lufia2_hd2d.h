@@ -408,6 +408,8 @@ typedef struct Lufia2Hd2dTilePatch {
      * scene's pictures were last drawn anew: the game animates it (fire,
      * water, lava) and its words say nothing of that. */
     bool animated;
+    /* Its upper layer is drawn standing (a pillar pushed here). */
+    bool stands;
     uint8_t lower[8 * 8 * 4], upper[8 * 8 * 4];
     /* Bit x of byte y: the upper layer as the scene was built shows nothing
      * there (bare floor), so what the game draws there later goes on the

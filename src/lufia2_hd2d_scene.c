@@ -3096,6 +3096,7 @@ static void BuildField(const Lufia2Hd2dFrame *frame, Lufia2Hd2dScene *scene) {
                     p->lower_word = field->lower[at];
                     p->upper_word = field->upper[at];
                     p->animated = animated;
+                    p->stands = false;
                     PutTile(p->lower, 1, 0, 0,
                             Char(work.lower_chars, frame->vram,
                                  field->lower[at] & TILE_NUMBER),
@@ -3112,9 +3113,13 @@ static void BuildField(const Lufia2Hd2dFrame *frame, Lufia2Hd2dScene *scene) {
                         for (unsigned q = 0; q < 64u; q++)
                             if (p->lower[q * 4u + 3u])
                                 memset(p->upper + q * 4u, 0, 4);
-                    /* It stands: nothing of it on the ground. */
-                    if (InUpright(tx, ty))
+                    /* It stands: nothing of it on the ground. Nor is it the
+                     * wall over a door to who is behind it: on a button (map
+                     * 4E) he was gone altogether. */
+                    if (InUpright(tx, ty)) {
                         memset(p->upper, 0, sizeof p->upper);
+                        p->stands = !as_built;
+                    }
                     {
                         uint8_t was[8 * 8 * 4];
                         PutTile(was, 1, 0, 0,
