@@ -1330,6 +1330,12 @@ static bool CaptureField(const Ppu *ppu, const uint8_t *wram,
     Lufia2Hd2dField *field = &frame->field;
     Lufia2FieldMap map;
     const bool loading = Lufia2MapLoadInProgress() || !wram[WRAM_MAP_ID];
+    /* The map's number is that of the next map from the moment a door is
+     * touched; the one on the screen is the last one that was loaded. That
+     * may be one without a model, which goes no further than this: its fade
+     * showed the model of the map before it. */
+    if (!loading)
+        shown_map = wram[WRAM_MAP_ID];
     /* While the next map comes in, the last one's view stays. */
     const bool far =
         loading ? s_field_shown.valid && s_field_shown.field.far &&
@@ -1362,10 +1368,6 @@ static bool CaptureField(const Ppu *ppu, const uint8_t *wram,
         HoldField(ppu, wram, frame, serial, false))
         return true;
 
-    /* The map's number is that of the next map from the moment a door is
-     * touched; the one on the screen is the last one that was loaded. */
-    if (!loading)
-        shown_map = wram[WRAM_MAP_ID];
     const uint8_t map_id = shown_map;
     uint16_t calm[128];
     ReadFlash(ppu, map_id, serial, field->flash, calm);
