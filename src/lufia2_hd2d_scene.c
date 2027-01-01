@@ -2999,9 +2999,31 @@ static void BuildField(const Lufia2Hd2dFrame *frame, Lufia2Hd2dScene *scene) {
     scene->ground.veil_share = field->veil_share;
     scene->ground.sprites_dry = field->sprites_dry;
     scene->ground.open_water = field->open_water;
-    scene->ground.far = field->far ? s_far : NULL;
+    scene->ground.far = field->far || field->far_third ? s_far : NULL;
+    scene->ground.far_third = field->far_third != NULL;
     scene->ground.far_x = field->far_x;
     scene->ground.far_y = field->far_y;
+    /* The third layer's picture, whole; what is left over repeats its edge.
+     * The finish dims it, so it is taken back to full brightness first. */
+    if (field->far_third && frame->brightness) {
+        const uint32_t *third = frame->layer[LUFIA2_HD2D_BG3];
+        enum { FAR_X = LUFIA2_HD2D_FAR_WIDE * 8, FAR_Y = LUFIA2_HD2D_FAR_HIGH * 8 };
+        for (unsigned y = 0; y < FAR_Y; y++)
+            for (unsigned x = 0; x < FAR_X; x++) {
+                const uint32_t p =
+                    third[(y < frame->height ? y : frame->height - 1u) *
+                              frame->width +
+                          (x < frame->width ? x : frame->width - 1u)];
+                uint8_t *out = s_far + ((size_t)y * FAR_X + x) * 4u;
+                for (int c = 0; c < 3; c++) {
+                    const unsigned v = Alpha(p)
+                        ? (p >> (16 - 8 * c) & 255u) * 15u / frame->brightness
+                        : palette[0][c];
+                    out[c] = (uint8_t)(v > 255u ? 255u : v);
+                }
+                out[3] = 255;
+            }
+    }
     for (unsigned at = 0; field->far &&
              at < LUFIA2_HD2D_FAR_WIDE * LUFIA2_HD2D_FAR_HIGH; at++)
         PutTile(s_far, LUFIA2_HD2D_FAR_WIDE, at % LUFIA2_HD2D_FAR_WIDE,
@@ -3188,7 +3210,8 @@ static void BuildField(const Lufia2Hd2dFrame *frame, Lufia2Hd2dScene *scene) {
                 wy >= (int)(high * 8u))
                 continue;
             const size_t tile = (size_t)(wy >> 3) * wide + (size_t)(wx >> 3);
-            if (!Alpha(bg3[i]))
+            if (!Alpha(bg3[i]) ||
+                (field->far_third && !field->far_third[i]))
                 continue;
             const size_t at = ((size_t)wy * wide * 8u + (size_t)wx) * 4u;
             const uint8_t *lower = s_lower + at, *upper = s_upper + at;

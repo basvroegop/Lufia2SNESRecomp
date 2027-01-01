@@ -1249,6 +1249,38 @@ static bool HasFarView(const uint8_t *wram) {
     return Word(wram + FIELD_LAYERS_WORD) == FAR_VIEW;
 }
 
+/* Or the third layer is ($7F:D024), as round the towers of Tanbel. */
+static bool HasFarThird(const uint8_t *wram) {
+    enum { FIELD_THIRD_WORD = 0x1d024, FAR_VIEW = 0x1102 };
+    return Word(wram + FIELD_THIRD_WORD) == FAR_VIEW;
+}
+
+/* Where that layer has a tile over the map: Lufia2Hd2dField's `far_third`. */
+static const uint8_t *ReadFarThird(const Ppu *ppu, unsigned width,
+                                   int native_x) {
+    static uint8_t over[LUFIA2_HD2D_MAX_WIDTH * LUFIA2_HD2D_HEIGHT];
+    const unsigned base = PPU_bgTilemapAdr(ppu, 2);
+    const unsigned wide = PPU_bgTilemapWider(ppu, 2) ? 63u : 31u;
+    const unsigned high = PPU_bgTilemapHigher(ppu, 2) ? 63u : 31u;
+    for (unsigned y = 0; y < LUFIA2_HD2D_HEIGHT; y++) {
+        const Ppu *line = (const Ppu *)(const void *)Lufia2LineRegisters(y);
+        if (!line) line = ppu;
+        const unsigned ty = ((line->vScroll[2] + y + 1u) >> 3) & high;
+        for (unsigned x = 0; x < width; x++) {
+            const unsigned tx =
+                ((unsigned)((int)line->hScroll[2] + (int)x - native_x) >> 3) &
+                wide;
+            const unsigned at =
+                base + (ty & 31u) * 32u + (tx & 31u) +
+                (tx > 31u ? 0x400u : 0u) +
+                (ty > 31u ? (wide > 31u ? 0x800u : 0x400u) : 0u);
+            over[y * width + x] = PPU_bg3priority(ppu) &&
+                                  (ppu->vram[at & 0x7fffu] & 0x2000u);
+        }
+    }
+    return over;
+}
+
 /* The far view over the picture. It is painted a little wider than the
  * game's window ever shows; where a wide picture looks past its edge, it
  * goes on mirrored. */
@@ -1497,6 +1529,9 @@ static bool CaptureField(const Ppu *ppu, const uint8_t *wram,
     }
     if (far)
         ReadFarView(ppu, field, (int)frame->native_x);
+    if (!far && HasFarThird(wram) && Lufia2Hd2dTownFor(map_id) != NULL)
+        field->far_third =
+            ReadFarThird(ppu, frame->width, (int)frame->native_x);
     FindWater(field);
     s_field_shown.valid = true;
     s_field_shown.serial = serial;

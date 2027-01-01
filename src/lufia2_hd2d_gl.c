@@ -287,6 +287,7 @@ static struct {
                                        * surface, all above it dry */
     Program town_far;            /* the land far off, behind a mountain */
     GLuint far_texture;
+    float town_ao;
     Program town, town_depth, town_actor, town_cast, town_contact;
     bool town_failed;
     union {                      /* the town drawn, whole or by field */
@@ -5079,6 +5080,10 @@ static void PerfEnd(Lufia2Hd2dPerfPart part, uint64_t from) {
 /* The water everything is seen through (Lufia2Hd2dGround's `veil`), as it is
  * now, for SetTownLight. */
 static void TakeVeil(const Lufia2Hd2dGround *ground) {
+    /* Whether something higher stands close by is read from straight above.
+     * Up a tower there always does: the gallery far overhead. Its wall would
+     * be dim from top to bottom; the sun's shadows do it alone there. */
+    s_gl.town_ao = ground->far_third ? 0.0f : 0.4f;
     memset(s_gl.veil_box, 0, sizeof s_gl.veil_box);
     if (!s_gl.veil_texture) {
         glGenTextures(1, &s_gl.veil_texture);
@@ -5121,7 +5126,7 @@ static void SetTownLight(const Program *p, const TownMat *mvp,
     const float sun_colour[3] = {1.04f, 1.01f, 0.95f};
     Set3f(p, "u_shade", shade);
     Set3f(p, "u_sun_colour", sun_colour);
-    Set1f(p, "u_ao", 0.4f);
+    Set1f(p, "u_ao", s_gl.town_ao);
     Set1f(p, "u_lit", lit);
     Set3f(p, "u_eye", eye);
     glUniform4fv(Uniform(p, "u_haze"), 1, haze);

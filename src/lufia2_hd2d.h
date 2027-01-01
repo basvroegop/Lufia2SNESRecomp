@@ -183,6 +183,11 @@ typedef struct Lufia2Hd2dField {
      * other maps. `lower` is then empty where the map itself has nothing. */
     const uint16_t *far;
     float far_x, far_y;
+    /* Outside a tower the land far off is the third layer, whole behind the
+     * map, and the picture of it is taken as it is. One byte for a pixel of
+     * the picture: 1 where the tile of that layer lies over the map all the
+     * same (a window, text). NULL on other maps. */
+    const uint8_t *far_third;
 } Lufia2Hd2dField;
 
 /* One OAM entry, decoded. Battle and the world map take the pixels from the
@@ -500,6 +505,7 @@ typedef struct Lufia2Hd2dGround {
      * or NULL. */
     const uint8_t *far;
     float far_x, far_y;
+    bool far_third;     /* it is the third layer's: outside a tower */
 } Lufia2Hd2dGround;
 
 typedef struct Lufia2Hd2dScene {
