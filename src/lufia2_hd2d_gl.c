@@ -7084,14 +7084,24 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
          * picture's width fills the picture's place on it. */
         const float across = wide * (float)view->drawable_width /
                              (float)view->content_width;
-        const float fov = kTownFov * kTownPi / 180.0f;
+        /* The outside of a tower is drawn straight from the front, where
+         * all else is drawn from above: seen almost as the game draws it
+         * (user, 2027-01-01), a long lens along the game's own line of
+         * sight, with the picture's rows as high as they are drawn. */
+        const bool front = ground->far_third;
+        const float fov = (front ? 6.0f : kTownFov) * kTownPi / 180.0f;
         dist = across * 0.5f / (tanf(fov * 0.5f) * aspect) / kTownZoom;
-        const float pitch = kTownPitch * kTownPi / 180.0f;
+        const float pitch = (front ? 45.0f : kTownPitch) * kTownPi / 180.0f;
         eye[0] = focus_point[0];
         eye[1] = focus_point[1] + sinf(pitch) * dist;
         eye[2] = focus_point[2] + cosf(pitch) * dist;
-        mvp = TownMul(TownPerspective(fov, aspect, 4.0f, dist * 12.0f),
+        mvp = TownMul(TownPerspective(fov, aspect,
+                                      front ? dist * 0.5f : 4.0f,
+                                      dist * (front ? 2.0f : 12.0f)),
                       TownLookAt(eye, focus_point));
+        if (front)
+            for (int c = 0; c < 4; c++)
+                mvp.m[c * 4 + 1] *= sqrtf(2.0f);
     }
     /* The lens is sharpest just above the party's feet. */
     float focus[4];
