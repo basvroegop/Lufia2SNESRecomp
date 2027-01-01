@@ -5780,11 +5780,14 @@ static float TownLintel(const Lufia2Hd2dTown *town, float map_x,
             for (; y <= ty; y++) {
                 const uint32_t top =
                     s_gl.town_shown[(size_t)y * town->tiles_wide + (size_t)tx];
-                if ((top >> 16 & 0x2000u) && (top >> 16 & 0x03ffu)) {
-                    const uint8_t stone =
-                        s_gl.town_touched[((size_t)town->tiles_high + y) *
-                                              town->tiles_wide +
-                                          (size_t)tx];
+                const uint8_t stone =
+                    s_gl.town_touched[((size_t)town->tiles_high + y) *
+                                          town->tiles_wide +
+                                      (size_t)tx];
+                /* Whole stone counts on either layer (map 5A has it on the
+                 * upper one). */
+                if (((top >> 16 & 0x2000u) && (top >> 16 & 0x03ffu)) ||
+                    (stone >= 8u && (top & 0x2000u) && (top & 0x03ffu))) {
                     if (stone < 8u && !edge)
                         return (float)y * 8.0f + (float)stone;
                     ragged = 0.0f;
