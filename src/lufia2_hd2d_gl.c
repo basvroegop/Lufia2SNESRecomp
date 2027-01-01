@@ -5717,6 +5717,12 @@ static float TownWallLift(const Lufia2Hd2dTown *town, float map_x,
         if ((town->tile_lower[t] | town->tile_upper[t]) & 0x2000u)
             return 0.0f;
     }
+    /* No wall is that high: places side by side that things can be pushed to
+     * (the hall of the organ, map 5B, 272 rows of them). Only past what may
+     * stand right before them, not up to the camera. */
+    enum { HIGHEST = 8 };
+    if (y > ty + HIGHEST)
+        y = (ty | 1) + 3;
     return y > ty ? (float)y * 8.0f - map_row + 0.5f : 0.0f;
 }
 
