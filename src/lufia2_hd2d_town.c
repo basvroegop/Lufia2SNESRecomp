@@ -928,7 +928,7 @@ enum {
     LIGHT_MIN_FLAME = 6,
 };
 
-enum { CLASS_NONE = 0, CLASS_PANE, CLASS_FLAME };
+enum { CLASS_NONE = 0, CLASS_PANE, CLASS_FLAME, CLASS_COLD };
 
 static unsigned ColourClass(const uint8_t *rgba) {
     const int r = rgba[0], g = rgba[1], b = rgba[2];
@@ -940,6 +940,9 @@ static unsigned ColourClass(const uint8_t *rgba) {
     /* Embers and flame: red to orange, nothing of blue. */
     if (r >= 90 && r > 2 * g && r > 3 * b)
         return CLASS_FLAME;
+    /* The blue flame of some dungeons. */
+    if (b >= 105 && b > r + 50 && g < r + 45 && r < 90)
+        return CLASS_COLD;
     return CLASS_NONE;
 }
 
@@ -988,16 +991,20 @@ static bool FindSeen(Scene *scene) {
         }
     for (unsigned f = 0; f < town->fire_count && f < 255u; f++) {
         const int16_t *fire = town->fires + (size_t)f * 4u;
-        for (int v = fire[1]; v < fire[3] && v < high; v++)
-            for (int u = fire[0]; u < fire[2] && u < wide; u++) {
-                const size_t at = (size_t)v * (size_t)wide + (size_t)u;
-                if (u < 0 || v < 0 || want[at] ||
-                    ColourClass(full + at * 4u) != CLASS_FLAME)
-                    continue;
-                want[at] = CLASS_FLAME;
-                fire_of[at] = (uint8_t)(f + 1u);
-                slot[at] = (int32_t)wanted++;
-            }
+        /* Red flame, or where the box holds none of it blue flame. */
+        unsigned lit = 0;
+        for (unsigned kind = CLASS_FLAME; kind <= CLASS_COLD && !lit; kind++)
+            for (int v = fire[1]; v < fire[3] && v < high; v++)
+                for (int u = fire[0]; u < fire[2] && u < wide; u++) {
+                    const size_t at = (size_t)v * (size_t)wide + (size_t)u;
+                    if (u < 0 || v < 0 || want[at] ||
+                        ColourClass(full + at * 4u) != kind)
+                        continue;
+                    want[at] = (uint8_t)kind;
+                    fire_of[at] = (uint8_t)(f + 1u);
+                    slot[at] = (int32_t)wanted++;
+                    lit++;
+                }
     }
     float *front = wanted ? (float *)malloc((size_t)wanted * 4u *
                                             sizeof(float))
@@ -1133,10 +1140,10 @@ unsigned Lufia2Hd2dTownLights(const Lufia2Hd2dTown *town,
             continue;
         const unsigned kind = pixel[start].kind;
         Lufia2Hd2dTownLight light = {
-            kind == CLASS_FLAME ? LUFIA2_HD2D_LIGHT_FLAME
-                                : LUFIA2_HD2D_LIGHT_WINDOW,
+            kind == CLASS_PANE ? LUFIA2_HD2D_LIGHT_WINDOW
+                               : LUFIA2_HD2D_LIGHT_FLAME,
             {1e9f, 1e9f, 1e9f}, {-1e9f, -1e9f, -1e9f},
-            {1e9f, 1e9f, -1e9f, -1e9f}, 0};
+            {1e9f, 1e9f, -1e9f, -1e9f}, 0, kind == CLASS_COLD};
         unsigned head = 0, tail = 0;
         queue[tail++] = start;
         taken[start] = 1;
@@ -1168,9 +1175,9 @@ unsigned Lufia2Hd2dTownLights(const Lufia2Hd2dTown *town,
             /* A fire's flames lie apart between the bars: join every other
              * flame pixel of the fireplace, and of that one only (two
              * braziers are two fires). */
-            if (kind == CLASS_FLAME && head == tail) {
+            if (kind != CLASS_PANE && head == tail) {
                 for (unsigned o = 0; o < pixels; o++)
-                    if (!taken[o] && pixel[o].kind == CLASS_FLAME &&
+                    if (!taken[o] && pixel[o].kind == kind &&
                         pixel[o].fire == pixel[start].fire) {
                         taken[o] = 1;
                         queue[tail++] = o;
@@ -1178,7 +1185,7 @@ unsigned Lufia2Hd2dTownLights(const Lufia2Hd2dTown *town,
             }
         }
         const unsigned least =
-            kind == CLASS_FLAME ? LIGHT_MIN_FLAME : LIGHT_MIN_PANE;
+            kind == CLASS_PANE ? LIGHT_MIN_PANE : LIGHT_MIN_FLAME;
         if (light.pixels >= least && count < sizeof found / sizeof found[0])
             found[count++] = light;
     }

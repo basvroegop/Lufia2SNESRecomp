@@ -104,6 +104,15 @@ static const Hd2dAir kAirRoom = {
     {0.0f, 0.0f, 0.0f}, 0.0f, {1.00f, 0.90f, 0.72f}, 0.0f,
     {1.00f, 0.90f, 0.70f}, 0.55f,
 };
+/* The same in a cave, chill; over lava its embers. */
+static const Hd2dAir kAirCaveRoom = {
+    {0.0f, 0.0f, 0.0f}, 0.0f, {0.70f, 0.84f, 1.00f}, 0.0f,
+    {0.80f, 0.90f, 1.00f}, 0.55f,
+};
+static const Hd2dAir kAirCaveLava = {
+    {0.0f, 0.0f, 0.0f}, 0.0f, {1.00f, 0.50f, 0.22f}, 0.0f,
+    {1.00f, 0.52f, 0.16f}, 1.2f,
+};
 
 /* World-map camera: how far it is tilted back from straight down, where on
  * the picture the party ends up, and the tilt it starts from when the map
@@ -312,7 +321,12 @@ static struct {
     unsigned town_hide_wide, town_hide_high;
     uint64_t town_hide_key;
     uint32_t town_hide_generation;
-    Lufia2Hd2dTownLight town_lights[16];
+    Lufia2Hd2dTownLight town_lights[24];
+    /* A cave's lava: how much of it lies near, and how high. */
+    GLuint lava_texture;
+    float lava_box[4];           /* x0, z0, 1/width, 1/depth; 0: none */
+    float lava_height;
+    bool cave;
     unsigned town_light_count;
     float room_doors[4][4];      /* the shown room's doors, as DOR1 */
     float room_door_floor[4];    /* and how high the floor there lies */
@@ -1604,8 +1618,11 @@ static const char kBlitFragment[] =
     "uniform vec3 u_window_fill;\n" /* the glow round a window: \
                                         strength, reach */ \
     "uniform int u_flames;\n" \
-    "uniform vec4 u_flame[4];\n"   /* where, and how far it reaches */ \
+    "uniform vec4 u_flame[12];\n"   /* where, and how far it reaches */ \
     "uniform vec3 u_flame_light;\n" \
+    "uniform sampler2D u_lava;\n"  /* r: its glow there; g: it lies there */ \
+    "uniform vec4 u_lava_box;\n"   /* x0, z0, 1 / its size; 0: no lava */ \
+    "uniform vec4 u_lava_light;\n" /* colour; how high it lies */ \
     "uniform float u_clock;\n" \
     "uniform vec3 u_room_key;\n" /* the light from the front left */ \
     "uniform int u_doors;\n" \
@@ -1736,9 +1753,19 @@ static const char kBlitFragment[] =
     "    float d2 = max(dot(l, l), 1e-4);\n" \
     "    float lam = sprite ? 0.8 : 0.25 + 0.75 *\n" \
     "        clamp(dot(n, l) * inversesqrt(d2), 0.0, 1.0);\n" \
+    /* A reach below 0 is a blue flame's. */ \
     "    float reach = u_flame[i].w;\n" \
-    "    light += u_flame_light *\n" \
+    "    light += (reach < 0.0 ? u_flame_light.bgr * vec3(1.0, 0.9, 0.85)\n" \
+    "                          : u_flame_light) *\n" \
     "        (flicker(float(i)) * lam / (1.0 + d2 / (reach * reach)));\n" \
+    "  }\n" \
+    /* Lava glows red on all that is near it, most on what looks at it. */ \
+    "  if (u_lava_box.z > 0.0) {\n" \
+    "    float hot = texture(u_lava, (p.xz - u_lava_box.xy) * u_lava_box.zw).r;\n" \
+    "    float above = max(p.y - u_lava_light.w, 0.0);\n" \
+    "    float look = sprite ? 0.8 : 1.0 - 0.35 * max(n.y, 0.0);\n" \
+    "    light += u_lava_light.rgb * (hot * look * exp(-above / 48.0) *\n" \
+    "        (0.94 + 0.06 * sin(u_clock * 1.3 + p.x * 0.02)));\n" \
     "  }\n" \
     "  float occ = ao ? max(1.0 - u_ao * closeby(p, n), 0.0) : 1.0;\n" \
     /* Nowhere in a room brighter than in the sun out of doors, but on the \
@@ -1928,7 +1955,7 @@ static const char kTownFragment[] =
     "uniform vec2 u_texsize;\n"
     "uniform float u_time;\n"
     "uniform vec4 u_window_uv[12];\n" /* each window's picture */
-    "uniform vec4 u_flame_uv[4];\n"
+    "uniform vec4 u_flame_uv[12];\n"
     /* 0: all; 1: all but the furniture walked over; 2: only that. */
     "uniform float u_walk_pass;\n"
     /* x: the map row of the party's feet; y: 1 in a house, where a wall
@@ -2052,12 +2079,21 @@ static const char kTownFragment[] =
     "                   rgb.r > 3.0 * rgb.b;\n"
     "      for (int i = 0; i < u_windows && pane; i++)\n"
     "        if (within(t, u_window_uv[i])) { light = vec3(1.0); break; }\n"
-    "      for (int i = 0; i < u_flames && flame; i++)\n"
-    "        if (within(t, u_flame_uv[i])) {\n"
-    "          light = vec3(1.35, 1.15, 0.95) * flicker(float(i));\n"
+    "      bool cold = rgb.b > 0.41 && rgb.b > rgb.r + 0.19;\n"
+    "      for (int i = 0; i < u_flames && (flame || cold); i++)\n"
+    "        if ((u_flame[i].w < 0.0 ? cold : flame) &&\n"
+    "            within(t, u_flame_uv[i])) {\n"
+    "          light = (u_flame[i].w < 0.0 ? vec3(1.1, 1.25, 1.45)\n"
+    "                                      : vec3(1.35, 1.15, 0.95)) *\n"
+    "                  flicker(float(i));\n"
     "          break;\n"
     "        }\n"
     "    }\n"
+    /* Lava is lit by itself. */
+    "    if (u_room > 0.5 && u_lava_box.z > 0.0 && n.y > 0.7 &&\n"
+    "        rgb.r > 0.33 && rgb.r > 1.7 * rgb.g && rgb.r > 2.2 * rgb.b &&\n"
+    "        texture(u_lava, (v_wp.xz - u_lava_box.xy) * u_lava_box.zw).r > 0.4)\n"
+    "      light = max(light, vec3(1.10, 0.96, 0.86));\n"
     "    lin *= light;\n"
     "    lin += door_glow;\n"
     "  }\n"
@@ -4034,6 +4070,25 @@ static float kRoomAmbient = 0.40f;
 static float kRoomWindow = 0.0f;
 static float kRoomFire = 0.30f;
 static float kRoomFireReach = 44.0f;
+/* A cave (blocksets DANJ and JIND) is dark and chill; what warmth there is
+ * comes from its fires, and from lava (user, 2027-01-01: "donker (maar niet
+ * te donker) en kil. De fakkels ... zijn de plekken waar wel iets van warm
+ * licht binnenkomt ... lava geeft ook een rode, warme gloed af").
+ * LUFIA2_HD2D_CAVE_LIGHT=ambient,key,fire,reach,lava to try; 0 as the first
+ * lights a cave as any room. */
+static float kCaveAmbient = 0.315f;
+static float kCaveKey = 0.42f;
+static float kCaveFire = 1.25f;
+static float kCaveFireReach = 58.0f;
+static float kCaveLava = 0.95f;
+static const uint8_t kCaves[] = {
+    0x05, 0x06, 0x07, 0x0a, 0x0b, 0x0c, 0x18, 0x19, 0x1a, 0x27, 0x28, 0x29,
+    0x2a, 0x40, 0x41, 0x42, 0x43, 0x44, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66,
+    0x67, 0x7f, 0x80, 0x81, 0x82, 0x83, 0x84, 0xa4, 0xa5, 0xc1, 0xc2, 0xc3,
+    0xc4, 0xc5, 0xc6, 0xc7, 0xef,                                   /* DANJ */
+    0x11, 0x12, 0x13, 0x14, 0x1b, 0x47, 0x48, 0x49, 0x4a, 0x7c, 0x8c, 0x8d,
+    0x8e, 0x8f, 0x90, 0xb3, 0xb4, 0xd2, 0xd3, 0xd4, 0xd5,           /* JIND */
+};
 /* How much a window glows into the room beside the patch of daylight, as
  * a share of that daylight, and how far (map pixels); a window this many
  * pixels of glass counts as a large one. */
@@ -4950,6 +5005,135 @@ static GLuint NoShadow(void) {
     return s_gl.town_no_shadow;
 }
 
+static bool IsCave(const Lufia2Hd2dTown *town) {
+    static bool tuned;
+    if (!tuned) {
+        const char *tune = getenv("LUFIA2_HD2D_CAVE_LIGHT");
+        if (tune)
+            sscanf(tune, "%f,%f,%f,%f,%f", &kCaveAmbient, &kCaveKey,
+                   &kCaveFire, &kCaveFireReach, &kCaveLava);
+        tuned = true;
+    }
+    return kCaveAmbient > 0.0f && town->map_id < 256u &&
+           memchr(kCaves, (int)town->map_id, sizeof kCaves) != NULL;
+}
+
+/* Where a cave's lava lies, seen from straight above, a texel for 8 x 8 map
+ * pixels: level faces whose picture is red hot there. Blurred it is the glow
+ * on what stands round it. */
+static void EnsureLava(const Lufia2Hd2dTown *town,
+                       const Lufia2Hd2dGround *ground, bool masked) {
+    enum { PICTURE = 4, REACH = 9 };
+    s_gl.cave = IsCave(town);
+    memset(s_gl.lava_box, 0, sizeof s_gl.lava_box);
+    if (!s_gl.cave || town->textures <= PICTURE)
+        return;
+    const int wide = (int)town->tex_w, high = (int)town->tex_h;
+    const int w = wide / 8 + 8, h = high / 8 + 8;
+    const uint8_t *full =
+        town->texels + (size_t)wide * (size_t)high * 4u * PICTURE;
+    uint8_t *hot = (uint8_t *)calloc((size_t)w * (size_t)h, 1);
+    float *glow = (float *)calloc((size_t)w * (size_t)h * 2u, sizeof(float));
+    uint8_t *texels = (uint8_t *)malloc((size_t)w * (size_t)h * 2u);
+    float height = 0.0f;
+    unsigned cells = 0;
+    if (!hot || !glow || !texels)
+        goto done;
+    for (unsigned t = 0; t + 2u < town->vertices; t += 3) {
+        const float *a = town->v + (size_t)t * LUFIA2_HD2D_TOWN_FLOATS;
+        const float *b = a + LUFIA2_HD2D_TOWN_FLOATS;
+        const float *c = b + LUFIA2_HD2D_TOWN_FLOATS;
+        if (a[7] < 0.9f)
+            continue;
+        const float den = (b[2] - c[2]) * (a[0] - c[0]) +
+                          (c[0] - b[0]) * (a[2] - c[2]);
+        if (fabsf(den) < 1e-4f)
+            continue;
+        const int x0 = (int)floorf(fminf(a[0], fminf(b[0], c[0])) / 8.0f);
+        const int x1 = (int)ceilf(fmaxf(a[0], fmaxf(b[0], c[0])) / 8.0f);
+        const int z0 = (int)floorf(fminf(a[2], fminf(b[2], c[2])) / 8.0f);
+        const int z1 = (int)ceilf(fmaxf(a[2], fmaxf(b[2], c[2])) / 8.0f);
+        for (int z = z0 < 0 ? 0 : z0; z < z1 && z < h; z++)
+            for (int x = x0 < 0 ? 0 : x0; x < x1 && x < w; x++) {
+                const float px = (float)x * 8.0f + 4.2f;
+                const float pz = (float)z * 8.0f + 4.3f;
+                const float i = ((b[2] - c[2]) * (px - c[0]) +
+                                 (c[0] - b[0]) * (pz - c[2])) / den;
+                const float j = ((c[2] - a[2]) * (px - c[0]) +
+                                 (a[0] - c[0]) * (pz - c[2])) / den;
+                const float k = 1.0f - i - j;
+                if (i < 0.0f || j < 0.0f || k < 0.0f || hot[z * w + x])
+                    continue;
+                const int u = (int)(i * a[3] + j * b[3] + k * c[3]) & ~7;
+                const int r = (int)(i * a[4] + j * b[4] + k * c[4]) & ~7;
+                if (u < 0 || r < 0 || u + 8 > wide || r + 8 > high)
+                    continue;
+                if (masked && ground->hidden) {
+                    const unsigned cx = (unsigned)u / 16u, cy = (unsigned)r / 16u;
+                    if (cx >= ground->cells_wide || cy >= ground->cells_high ||
+                        ground->hidden[(size_t)cy * ground->cells_wide + cx])
+                        continue;
+                }
+                int red = 0;
+                for (int q = 0; q < 64; q++) {
+                    const uint8_t *p =
+                        full + ((size_t)(r + q / 8) * (size_t)wide +
+                                (size_t)(u + q % 8)) * 4u;
+                    red += p[0] >= 90 && p[0] > 2 * p[1] - 20 && p[0] > 3 * p[2];
+                }
+                if (red < 30)
+                    continue;
+                hot[z * w + x] = 1;
+                height += i * a[1] + j * b[1] + k * c[1];
+                cells++;
+            }
+    }
+    /* A rug is red too; lava is a pool. */
+    if (cells < 24u)
+        goto done;
+    /* Softly out to REACH cells each way, across, then along. */
+    for (int pass = 0; pass < 2; pass++)
+        for (int z = 0; z < h; z++)
+            for (int x = 0; x < w; x++) {
+                float sum = 0.0f;
+                for (int d = -REACH; d <= REACH; d++) {
+                    const int nx = pass ? x : x + d, nz = pass ? z + d : z;
+                    if (nx < 0 || nz < 0 || nx >= w || nz >= h)
+                        continue;
+                    const size_t at = (size_t)nz * (size_t)w + (size_t)nx;
+                    sum += (pass ? glow[at] : (float)hot[at]) *
+                           expf(-(float)(d * d) / 18.0f) * 0.133f;
+                }
+                glow[(size_t)(z * w + x) + (pass ? (size_t)(w * h) : 0u)] = sum;
+            }
+    for (int i = 0; i < w * h; i++) {
+        texels[i * 2] = (uint8_t)(fminf(
+            1.0f, 1.5f * sqrtf(glow[w * h + i]) * fminf(1.0f, 6.0f * glow[w * h + i])) * 255.0f);
+        texels[i * 2 + 1] = hot[i] ? 255u : 0u;
+    }
+    if (!s_gl.lava_texture)
+        glGenTextures(1, &s_gl.lava_texture);
+    glBindTexture(GL_TEXTURE_2D, s_gl.lava_texture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RG8, w, h, 0, GL_RG, GL_UNSIGNED_BYTE,
+                 texels);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    s_gl.lava_box[2] = 1.0f / ((float)w * 8.0f);
+    s_gl.lava_box[3] = 1.0f / ((float)h * 8.0f);
+    s_gl.lava_height = height / (float)cells;
+    if (getenv("LUFIA2_HD2D_TOWN3D_LIGHTS"))
+        fprintf(stderr, "[hd2d] lava: %u cells, %.0f px high\n", cells,
+                (double)s_gl.lava_height);
+done:
+    free(hot);
+    free(glow);
+    free(texels);
+}
+
 /* On a map of rooms: the cells of the rooms not shown, uploaded whenever
  * they change, and for the room that is shown the view from above (for
  * its shade and for what stands in a window's light) and its lights. */
@@ -5048,6 +5232,7 @@ static void EnsureRoom(const Lufia2Hd2dTown *town,
         town, masked ? ground->hidden : NULL, ground->cells_wide,
         ground->cells_high, s_gl.town_lights,
         (unsigned)(sizeof s_gl.town_lights / sizeof s_gl.town_lights[0]));
+    EnsureLava(town, ground, masked);
     Lufia2Hd2dPerfAdd(LUFIA2_HD2D_PERF_LIGHTS, since);
     /* The doors of the room shown: the cell just inside each one's outer
      * end not hidden. */
@@ -5178,7 +5363,7 @@ static void SetRoomLight(const Program *p, bool room, double time) {
     Set1f(p, "u_room", room ? 1.0f : 0.0f);
     if (!room)
         return;
-    float box[12][4], at[12][4], uv[12][4], flame[4][4], flame_uv[4][4];
+    float box[12][4], at[12][4], uv[12][4], flame[12][4], flame_uv[12][4];
     int windows = 0, flames = 0;
     memset(box, 0, sizeof box);
     memset(at, 0, sizeof at);
@@ -5187,12 +5372,14 @@ static void SetRoomLight(const Program *p, bool room, double time) {
     memset(flame_uv, 0, sizeof flame_uv);
     for (unsigned i = 0; i < s_gl.town_light_count; i++) {
         const Lufia2Hd2dTownLight *l = &s_gl.town_lights[i];
-        if (l->kind == LUFIA2_HD2D_LIGHT_FLAME && flames < 4) {
+        if (l->kind == LUFIA2_HD2D_LIGHT_FLAME && flames < 12) {
             /* Just in front of the face the flames are drawn on. */
             flame[flames][0] = (l->lo[0] + l->hi[0]) * 0.5f;
             flame[flames][1] = (l->lo[1] + l->hi[1]) * 0.5f;
             flame[flames][2] = l->hi[2] + 3.0f;
-            flame[flames][3] = kRoomFireReach;
+            flame[flames][3] = s_gl.cave ? kCaveFireReach : kRoomFireReach;
+            if (l->cold)
+                flame[flames][3] = -flame[flames][3];
             memcpy(flame_uv[flames], l->uv, sizeof l->uv);
             flames++;
         } else if (l->kind == LUFIA2_HD2D_LIGHT_WINDOW && windows < 12) {
@@ -5209,14 +5396,25 @@ static void SetRoomLight(const Program *p, bool room, double time) {
     }
     float dir[3] = {kRoomWindowDir[0], kRoomWindowDir[1], kRoomWindowDir[2]};
     TownNorm(dir);
-    const float ambient[3] = {kRoomAmbient, kRoomAmbient * 0.98f,
-                              kRoomAmbient * 0.96f};
+    const bool cave = s_gl.cave;
+    const float ambient[3] = {
+        cave ? kCaveAmbient * 0.86f : kRoomAmbient,
+        cave ? kCaveAmbient : kRoomAmbient * 0.98f,
+        cave ? kCaveAmbient * 1.24f : kRoomAmbient * 0.96f};
     const float daylight[3] = {kRoomWindow * 0.97f, kRoomWindow * 0.99f,
                                kRoomWindow};
-    const float fire[3] = {kRoomFire, kRoomFire * 0.56f, kRoomFire * 0.24f};
+    const float heat = cave ? kCaveFire : kRoomFire;
+    const float fire[3] = {heat, heat * 0.56f, heat * 0.24f};
     Set3f(p, "u_room_ambient", ambient);
-    const float key = s_gl.town_key ? kRoomKey : 0.0f;
-    Set3f(p, "u_room_key", (const float[3]){key * 1.02f, key, key * 0.94f});
+    const float key = s_gl.town_key ? (cave ? kCaveKey : kRoomKey) : 0.0f;
+    Set3f(p, "u_room_key",
+          cave ? (const float[3]){key * 0.88f, key, key * 1.16f}
+               : (const float[3]){key * 1.02f, key, key * 0.94f});
+    Bind(3, s_gl.lava_texture);
+    Set1i(p, "u_lava", 3);
+    glUniform4fv(Uniform(p, "u_lava_box"), 1, s_gl.lava_box);
+    glUniform4f(Uniform(p, "u_lava_light"), kCaveLava, kCaveLava * 0.34f,
+                kCaveLava * 0.10f, s_gl.lava_height);
     {
         static bool tuned;
         if (!tuned) {
@@ -5245,8 +5443,8 @@ static void SetRoomLight(const Program *p, bool room, double time) {
     Set3f(p, "u_window_fill",
           (const float[3]){kRoomWindowGlow, kRoomWindowReach, 0.0f});
     glUniform1i(Uniform(p, "u_flames"), flames);
-    glUniform4fv(Uniform(p, "u_flame"), 4, &flame[0][0]);
-    glUniform4fv(Uniform(p, "u_flame_uv"), 4, &flame_uv[0][0]);
+    glUniform4fv(Uniform(p, "u_flame"), 12, &flame[0][0]);
+    glUniform4fv(Uniform(p, "u_flame_uv"), 12, &flame_uv[0][0]);
     Set3f(p, "u_flame_light", fire);
     Set1f(p, "u_clock", (float)fmod(time, 1000.0));
 }
@@ -7618,7 +7816,9 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
 
     FocusPass();
     /* In a room, dust drifts only where there is light for it. */
-    finish->air = room ? &kAirRoom : &kAirTown3D;
+    finish->air = !room ? &kAirTown3D
+                  : !s_gl.cave ? &kAirRoom
+                  : s_gl.lava_box[2] > 0.0f ? &kAirCaveLava : &kAirCaveRoom;
     finish->centre_x = (float)scene->native_x + 128.0f;
     finish->dust_where_lit = room;
     if (!plain)

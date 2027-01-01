@@ -192,6 +192,7 @@ typedef struct Lufia2Hd2dTownLight {
     float uv[4];
     /* Of a window, the number of pane pixels. */
     unsigned pixels;
+    bool cold;  /* a blue flame */
 } Lufia2Hd2dTownLight;
 
 /* The lights of the rooms shown: those whose picture lies in no cell that
