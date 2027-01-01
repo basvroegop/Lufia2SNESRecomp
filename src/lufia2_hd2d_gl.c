@@ -7347,6 +7347,23 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
             if (actor->loose && !(stand > 0.0f))
                 ahead = fmaxf(ahead, TownLooseLift(town, east + x0, east + x1,
                                                    south + foot));
+            /* Where a wall's face brings the party forward (also a place a
+             * block can be pushed to: map 4F), what they hold comes along:
+             * a bomb before them was behind their back. */
+            if (room && actor->loose && !plain && !aloft && stand == 0.0f)
+                for (unsigned h = 0; h < scene->actor_count; h++) {
+                    const Lufia2Hd2dActor *by = &scene->actor[h];
+                    if (by->owner != 1 || by->loose ||
+                        abs(by->foot - actor->foot) > 3 ||
+                        abs(by->x0 + by->x1 - actor->x0 - actor->x1) > 16)
+                        continue;
+                    const float row = south + foot +
+                                      (float)(by->foot - actor->foot);
+                    const float face = TownWallLift(town, pivot, row);
+                    if (face > 0.0f)
+                        ahead = fmaxf(ahead, row + face + 1.0f -
+                                                 (south + foot));
+                }
             /* Both come out on the door's face: the carried thing before its
              * carrier there too. */
             if (ahead > 0.0f && actor->loose &&
