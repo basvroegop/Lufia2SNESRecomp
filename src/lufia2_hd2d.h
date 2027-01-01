@@ -145,7 +145,7 @@ typedef struct Lufia2Hd2dField {
     uint16_t cgram[LUFIA2_HD2D_PLANE_COLOURS];
     /* A flash the game lays over the map but not over the figures: what is
      * left of the map's colours, and what comes on top (red, green, blue),
-     * 1 full white; {1, 0, 0, 0} for none. `cgram` is without it where the
+     * 1 full white, or off where it is negative; {1, 0, 0, 0} for none. `cgram` is without it where the
      * map is shown in 3D. */
     float flash[4];
     uint8_t map_id;

@@ -1826,8 +1826,9 @@ static const char kBlitFragment[] =
     "  if (u_veil_box.z > 0.0)\n" \
     "    colour = u_veil_mix.z > 0.5 ? through_open_water(colour, p)\n" \
     "                                : through_veil(colour, p);\n" \
-    "  if (u_flash.x < 1.0 || u_flash.y + u_flash.z + u_flash.w > 0.0) {\n" \
-    "    colour = min(sqrt(max(colour, 0.0)) * u_flash.x + u_flash.yzw, 1.0);\n" \
+    "  if (u_flash.x < 1.0 || any(notEqual(u_flash.yzw, vec3(0.0)))) {\n" \
+    "    colour = clamp(sqrt(max(colour, 0.0)) * u_flash.x + u_flash.yzw,\n" \
+    "                   0.0, 1.0);\n" \
     "    colour *= colour;\n" \
     "  }\n" \
     "  return vec4(colour * u_lit, blur);\n" \
@@ -2364,7 +2365,7 @@ static const char kTownFarFragment[] =
     "  vec2 q = floor(p - 0.5) + 0.5 +\n"
     "      clamp((fract(p - 0.5) - 0.5) / w + 0.5, 0.0, 1.0);\n"
     "  vec3 c = texture(u_source, q / u_finish.xy).rgb;\n"
-    "  c = min(c * u_flash.x + u_flash.yzw, 1.0);\n"
+    "  c = clamp(c * u_flash.x + u_flash.yzw, 0.0, 1.0);\n"
     "  o_colour = vec4(c * c * u_finish.z, u_finish.w);\n"
     "}\n";
 
@@ -7461,8 +7462,9 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
     if (room) {
         /* What the game draws where no room is shown. */
         for (int k = 0; k < 3; k++) {
-            const float c = fminf((float)ground->backdrop[k] / 255.0f *
-                                      flash[0] + flash[1 + k], 1.0f);
+            const float c = fmaxf(fminf((float)ground->backdrop[k] / 255.0f *
+                                            flash[0] + flash[1 + k], 1.0f),
+                                  0.0f);
             dark[k] = c * c * lit;
         }
         glClearColor(dark[0], dark[1], dark[2], focus[3]);

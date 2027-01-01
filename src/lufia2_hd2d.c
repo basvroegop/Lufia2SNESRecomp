@@ -1226,8 +1226,12 @@ static void ReadFlash(const Ppu *ppu, unsigned map_id, uint32_t serial,
     /* At the shrine it is a flash for as long as the water makes way for it,
      * the dark between two of them as well. */
     const bool shrine = OpenWater(line) && (line->cgadsub & 0x03u) == 0x03u;
-    if ((!shrine && (serial - mixed > FLASH_FADES || !fixed)) ||
-        (line->cgadsub & 0x83u) != 0x03u || (line->cgwsel & 0x32u))
+    /* Taken off instead it is the dark falling over the map (the top of the
+     * Ancient Tower, map 55), and that may last. */
+    const bool darkens = (line->cgadsub & 0xc3u) == 0x83u;
+    if ((!shrine && !darkens && (serial - mixed > FLASH_FADES || !fixed)) ||
+        (line->cgadsub & 0x03u) != 0x03u ||
+        ((line->cgadsub & 0x80u) && !darkens) || (line->cgwsel & 0x32u))
         return;
     for (unsigned y = 32; y < LUFIA2_HD2D_HEIGHT; y += 32) {
         const Ppu *other = (const Ppu *)(const void *)Lufia2LineRegisters(y);
@@ -1236,10 +1240,12 @@ static void ReadFlash(const Ppu *ppu, unsigned map_id, uint32_t serial,
             return;
     }
     const float share = line->cgadsub & 0x40u ? 0.5f : 1.0f;
+    const float sign = darkens ? -1.0f : 1.0f;
     flash[0] *= share;
     for (int c = 0; c < 3; c++)
         flash[1 + c] = (flash[1 + c] +
-                        (float)(fixed >> (c * 5) & 31u) / 31.0f) * share;
+                        sign * (float)(fixed >> (c * 5) & 31u) / 31.0f) *
+                       share;
 }
 
 /* The map's own word for a lower layer that is a far view ($7F:D020): it

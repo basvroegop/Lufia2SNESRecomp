@@ -2807,7 +2807,7 @@ static void StandUprights(const Lufia2Hd2dFrame *frame,
                 for (int c = 0; c < 3; c++) {
                     const float at = (float)from[c] * scene->ground.flash[0] +
                                      255.0f * scene->ground.flash[1 + c];
-                    to[c] = (uint8_t)((unsigned)fminf(at, 255.0f) *
+                    to[c] = (uint8_t)((unsigned)fminf(fmaxf(at, 0.0f), 255.0f) *
                                       frame->brightness / 15u);
                 }
                 to[3] = from[3];
