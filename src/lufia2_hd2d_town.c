@@ -418,14 +418,6 @@ static bool Load(Scene *scene) {
                 scene->floods = NULL;
                 break;
             }
-            /* A tower's outside, built round (RND1). */
-            if (!memcmp(tag, "RND1", 4) && n && n <= 16u) {
-                if (Take(town->round, sizeof town->round[0], n, f) == n) {
-                    town->round_count = n;
-                    continue;
-                }
-                break;
-            }
             /* Which of STD1's boxes are bridges (BRG1). */
             if (!memcmp(tag, "BRG1", 4) && n <= 256u && !scene->bridges) {
                 const size_t size = 5u * sizeof(int16_t);
@@ -613,35 +605,6 @@ static void MeasureTiles(Scene *scene) {
 static const char *Scenes(void) {
     const char *directory = getenv("LUFIA2_HD2D_TOWN3D");
     return directory && *directory ? directory : NULL;
-}
-
-float Lufia2Hd2dTownRound(const Lufia2Hd2dTown *town, float x, float y,
-                          float z) {
-    /* The nearest tower's drum at that height; between two, between. */
-    const float *at = NULL, *over = NULL;
-    for (unsigned i = 0; i < town->round_count; i++) {
-        const float *d = town->round[i];
-        if (at && d[0] != at[0]) {
-            if (fabsf(x - d[0]) - d[1] >= fabsf(x - at[0]) - at[1])
-                break;
-            at = over = NULL;
-        }
-        if (at && y >= at[2])
-            continue;
-        over = at;
-        at = d;
-    }
-    if (!at)
-        return 0.0f;
-    float half = at[1];
-    if (over && y > at[3])
-        half += (over[1] - half) * fminf((y - at[3]) / (over[2] - at[3]), 1.0f);
-    const float deep = at[5], out = z - at[4];
-    const float r = fmaxf(half + out, 1.0f);
-    const float across = fminf(fabsf(x - at[0]), r);
-    const float s = sqrtf(r * r - across * across);
-    return z - (at[4] - deep * half + deep * s +
-                (1.0f - deep) * fmaxf(out, -half) * fminf(s / 16.0f, 1.0f));
 }
 
 bool Lufia2Hd2dTownWanted(void) {

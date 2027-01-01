@@ -6926,9 +6926,7 @@ static void MoveBalloon(const Lufia2Hd2dScene *scene,
             const float p[3] = {
                 (float)ground->map_x + b.tip_x,
                 (foot - b.tip_y) * kTownUpright + stand,
-                (float)ground->map_y + foot + stand -
-                    Lufia2Hd2dTownRound(town, middle, stand,
-                                        (float)ground->map_y + foot + stand)};
+                (float)ground->map_y + foot + stand};
             float ndc[3];
             TownProject(mvp, p, ndc);
             const float across =
@@ -7044,12 +7042,6 @@ static void DrawFarView(const Lufia2Hd2dScene *scene,
     glDepthMask(GL_TRUE);
 }
 
-/* What was put down from `from` up to `to` goes `back` px back. */
-static void TownBack(float *from, float *to, float back) {
-    for (float *v = from; v < to; v += QUAD_FLOATS)
-        v[2] -= back;
-}
-
 static bool DrawTown(const Lufia2Hd2dScene *scene,
                      const Lufia2Hd2dView *view, Finish *finish,
                      const Lufia2Hd2dTown *town) {
@@ -7093,14 +7085,9 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
     TownRide(town, scene, ground);
     /* Where the party stands: the picture's middle column, its row. */
     const float climbed = plain ? 0.0f : TownClimbed(town, scene, ground);
-    /* On a round tower, as far back as it lies there. */
-    const float bent = plain ? 0.0f : Lufia2Hd2dTownRound(
-                                 town, (float)ground->party_x + 8.0f, climbed,
-                                 (float)ground->party_y + kTownPartyFeet +
-                                     climbed);
     const float focus_point[3] = {
         (float)ground->map_x + wide * 0.5f, climbed,
-        (float)ground->map_y + kFieldPartyRow + climbed - bent};
+        (float)ground->map_y + kFieldPartyRow + climbed};
     TownMat mvp;
     float eye[3] = {0.0f, 0.0f, 0.0f};
     float dist;
@@ -7195,31 +7182,8 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
         float hook_row = 0.0f;
         const float hooked =
             plain ? 0.0f : TownHooked(town, scene, east, south, &hook_row);
-        /* On a round tower each goes back, whole, as far as the tower does
-         * at its feet: done once all of it is put down, at the next. */
-        struct { float *out, *cast, *pillar, *contact; int over; float back; }
-            put = {out, cast, pillar, contact, 0, 0.0f};
-        for (unsigned i = 0; i <= scene->actor_count; i++) {
-            if (put.back > 0.0f) {
-                TownBack(put.out, out, put.back);
-                TownBack(put.cast, cast, put.back);
-                TownBack(put.pillar, pillar, put.back);
-                TownBack(put.contact, contact, put.back);
-                TownBack(over + put.over * QUAD_FLOATS,
-                         over + over_vertices * QUAD_FLOATS, put.back);
-            }
-            if (i == scene->actor_count)
-                break;
+        for (unsigned i = 0; i < scene->actor_count; i++) {
             const Lufia2Hd2dActor *actor = &scene->actor[i];
-            put.out = out, put.cast = cast, put.pillar = pillar;
-            put.contact = contact, put.over = over_vertices;
-            put.back = 0.0f;
-            if (town->round_count && !plain) {
-                const float x = east + (float)(actor->x0 + actor->x1) * 0.5f;
-                const float row = south + (float)actor->foot;
-                const float up = TownStandLift(town, x, row, actor->low);
-                put.back = Lufia2Hd2dTownRound(town, x, up, row + up);
-            }
             const float x0 = (float)actor->x0, x1 = (float)actor->x1;
             const float y0 = (float)actor->y0, y1 = (float)actor->y1;
             /* Who rides such a block stands on it, on their own feet, and not
@@ -7565,8 +7529,7 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
                                ? TownPartyHole(town, scene, ground, eye, feet, low)
                                : 0.0f;
         glUniform4f(Uniform(&s_gl.town, "u_party"), x, high + 14.0f,
-                    row + high -
-                        Lufia2Hd2dTownRound(town, x, high, row + high), open);
+                    row + high, open);
         Set3f(&s_gl.town, "u_party_hole",
               (const float[3]){kTownHoleSharp, kTownHoleFaded, low});
         Set3f(&s_gl.town, "u_party_eye", eye);

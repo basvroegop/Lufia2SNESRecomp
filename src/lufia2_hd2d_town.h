@@ -137,14 +137,6 @@ typedef struct Lufia2Hd2dTown {
      * nothing. NULL without them. */
     const uint16_t *floods;
     unsigned flood_count;
-    /* The outside of a tower, built round (RND1): `round_count` drums of
-     * six floats, one tower after another, each from the top down: the map
-     * column of the axis, the radius, the heights it goes from and to, the
-     * z of its front and how deep it is for its width (1 a circle). What
-     * was drawn flat went back onto it (Lufia2Hd2dTownRound), and so must
-     * what the game adds. 0 without it. */
-    float round[16][6];
-    unsigned round_count;
     float lo[3], hi[3];          /* bounds of all vertices */
     /* Made when the scene is loaded: the pictures premultiplied (NULL if
      * there was no room for them); per tile the box, lo then hi, of all the
@@ -175,11 +167,6 @@ const Lufia2Hd2dTown *Lufia2Hd2dTownFor(unsigned map_id);
  * renderer, which gets it to the GPU a piece a frame. All on the thread
  * that calls TownFor. */
 void Lufia2Hd2dTownAhead(unsigned map_id);
-
-/* How far back a round tower's outside lies at column x, height y, for what
- * would be at z on a flat one; 0 elsewhere. */
-float Lufia2Hd2dTownRound(const Lufia2Hd2dTown *town, float x, float y,
-                          float z);
 
 /* False when LUFIA2_HD2D_TOWN3D is 0: no map in 3D. */
 bool Lufia2Hd2dTownWanted(void);
