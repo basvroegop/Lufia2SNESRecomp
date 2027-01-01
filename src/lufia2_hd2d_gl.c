@@ -7312,7 +7312,15 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
                 if (lintel >= 0.0f) {
                     const float most = front - lintel;
                     const float low = corner[2][1], tall = corner[0][1] - low;
-                    const float shown = (most - low) / tall;
+                    /* This camera looks down less steeply than the game's rows
+                     * are, so the last rows under the wall stayed in sight a
+                     * little too long: legs at the top of an open door, of
+                     * someone standing still behind it. As the game's own
+                     * rows under it run out, so do these. */
+                    const float left = south + y1 - lintel;
+                    const float shown =
+                        fminf((most - low) / tall,
+                              (left - 2.0f) * 2.0f / fmaxf(y1 - y0, 1.0f));
                     if (!(shown > 0.0f))
                         continue;
                     if (shown < 1.0f)
@@ -7321,6 +7329,10 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
                             a[c][1] = a[c + 2][1] +
                                       shown * (a[c][1] - a[c + 2][1]);
                         }
+                    /* Right under the wall, and not stretched. */
+                    if (shown < 1.0f)
+                        for (int c = 2; c < 4; c++)
+                            corner[c][1] = fmaxf(low, most - shown * tall);
                 }
             }
             if (actor->pillar && pillar_count < MAX_PILLARS) {
