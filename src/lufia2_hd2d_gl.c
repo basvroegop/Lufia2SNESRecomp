@@ -5363,6 +5363,21 @@ static const uint8_t *TownCut(const Lufia2Hd2dTown *town, int tx, int ty,
     return NULL;
 }
 
+/* As TownCut, for the ground itself: a hole with a shaft built under it (a
+ * floor that gives way). Only entries meant for it, of picture 8. */
+static const uint8_t *TownGroundCut(const Lufia2Hd2dTown *town, int tx, int ty,
+                                    const Lufia2Hd2dTilePatch *patch) {
+    for (unsigned c = 0; patch && c < town->cut_count; c++) {
+        const uint8_t *e = town->cuts + (size_t)c * 16u;
+        if ((e[0] | e[1] << 8) == (tx | 8 << 12) &&
+            (e[2] | e[3] << 8) == ty &&
+            (e[4] | e[5] << 8) == patch->lower_word &&
+            (e[6] | e[7] << 8) == patch->upper_word)
+            return e + 8;
+    }
+    return NULL;
+}
+
 /* The layers of the ground and of the lower layer (0, 1, 5: a bit each)
  * that show a tile's whole picture, the upper layer on the lower, and not
  * their own layer alone: water drawn on the upper layer over the foot of a
@@ -5473,9 +5488,11 @@ static void PutTownTiles(const Lufia2Hd2dTown *town, int tx, int ty,
                 ((drawn[i] | whole[i]) >> k) & 1u || k == 0u ? patches[i]
                                                              : NULL;
             /* What the scene cuts out of the tile in this look stays see-
-             * through in what stands (not in the ground). */
+             * through in what stands (in the ground only where a shaft was
+             * built under it). */
             const uint8_t *cut =
-                k ? TownCut(town, tx + (int)i, ty, patch, k) : NULL;
+                k ? TownCut(town, tx + (int)i, ty, patch, k)
+                  : TownGroundCut(town, tx + (int)i, ty, patch);
             /* What stands is cut out of the tile whole in this look (a floor
              * switch pressed down): the ground shows all of it, flat. */
             bool sunk = false;
