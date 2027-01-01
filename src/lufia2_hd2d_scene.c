@@ -2692,26 +2692,40 @@ static uint8_t ChestOnPanel(const Lufia2Hd2dActor *actor) {
     return 0;
 }
 
+/* Every pixel of its box is there: no figure is filled to its corners. */
+static bool FilledBody(const Lufia2Hd2dActor *actor, int wide, int high) {
+    if (actor->loose || actor->over || actor->kind != LUFIA2_HD2D_ACTOR_HERO ||
+        actor->x1 - actor->x0 != wide || actor->y1 - actor->y0 != high)
+        return false;
+    for (int y = actor->y0; y < actor->y1; y++)
+        for (int x = actor->x0; x < actor->x1; x++)
+            if (!ActorAt(x + actor->picture_dx, y + actor->picture_dy)[3])
+                return false;
+    return true;
+}
+
 /* Panels that slide over the floor (map C2, the sliding puzzle: 32 by 32,
  * 32 by 64, 64 by 32 and 64 by 64). While one slides the game draws it with
  * sprites, one body of 32 by 32 for each quarter, filled to its corners. No
- * figure is: such a body lies in the floor. */
+ * figure is: such a body lies in the floor. So does a bridge of 16 by 64
+ * that slides (map 96), two bodies of 16 by 32 one right above the other. */
 static void FindSlidingPanel(Lufia2Hd2dScene *scene) {
-    enum { PART = 32 };
+    enum { PART = 32, NARROW = 16 };
     for (unsigned i = 0; i < scene->actor_count; i++) {
         Lufia2Hd2dActor *actor = &scene->actor[i];
-        if (actor->loose || actor->over || actor->lies ||
-            actor->kind != LUFIA2_HD2D_ACTOR_HERO ||
-            actor->x1 - actor->x0 != PART || actor->y1 - actor->y0 != PART)
+        if (actor->lies)
             continue;
-        bool full = true;
-        for (int y = actor->y0; full && y < actor->y1; y++)
-            for (int x = actor->x0; full && x < actor->x1; x++)
-                full = ActorAt(x + actor->picture_dx,
-                               y + actor->picture_dy)[3] != 0;
-        actor->lies = full;
-        if (full)
+        if (FilledBody(actor, PART, PART)) {
+            actor->lies = true;
             actor->chest = ChestOnPanel(actor);
+        } else if (FilledBody(actor, NARROW, PART)) {
+            for (unsigned j = 0; j < scene->actor_count; j++) {
+                Lufia2Hd2dActor *below = &scene->actor[j];
+                if (below->x0 == actor->x0 && below->y0 == actor->y1 &&
+                    FilledBody(below, NARROW, PART))
+                    actor->lies = below->lies = true;
+            }
+        }
     }
 }
 
@@ -3008,17 +3022,28 @@ static void BuildField(const Lufia2Hd2dFrame *frame, Lufia2Hd2dScene *scene) {
     if (field->far_third && frame->brightness) {
         const uint32_t *third = frame->layer[LUFIA2_HD2D_BG3];
         enum { FAR_X = LUFIA2_HD2D_FAR_WIDE * 8, FAR_Y = LUFIA2_HD2D_FAR_HIGH * 8 };
+        /* Past the map's edge a wide picture leaves the layer out. */
+        static bool none[FAR_X];
+        for (unsigned x = 0; x < FAR_X; x++) {
+            const unsigned at = x < frame->width ? x : frame->width - 1u;
+            none[x] = true;
+            for (unsigned y = 0; none[x] && y < frame->height; y++)
+                none[x] = !Alpha(third[y * frame->width + at]);
+        }
         for (unsigned y = 0; y < FAR_Y; y++)
             for (unsigned x = 0; x < FAR_X; x++) {
-                const uint32_t p =
-                    third[(y < frame->height ? y : frame->height - 1u) *
-                              frame->width +
-                          (x < frame->width ? x : frame->width - 1u)];
+                const size_t at =
+                    (size_t)(y < frame->height ? y : frame->height - 1u) *
+                        frame->width +
+                    (x < frame->width ? x : frame->width - 1u);
+                const uint32_t p = third[at];
+                const uint8_t *bare =
+                    palette[none[x] ? field->far_third[at] >> 1 : 0];
                 uint8_t *out = s_far + ((size_t)y * FAR_X + x) * 4u;
                 for (int c = 0; c < 3; c++) {
                     const unsigned v = Alpha(p)
                         ? (p >> (16 - 8 * c) & 255u) * 15u / frame->brightness
-                        : palette[0][c];
+                        : bare[c];
                     out[c] = (uint8_t)(v > 255u ? 255u : v);
                 }
                 out[3] = 255;
@@ -3216,7 +3241,7 @@ static void BuildField(const Lufia2Hd2dFrame *frame, Lufia2Hd2dScene *scene) {
                 continue;
             const size_t tile = (size_t)(wy >> 3) * wide + (size_t)(wx >> 3);
             if (!Alpha(bg3[i]) ||
-                (field->far_third && !field->far_third[i]))
+                (field->far_third && !(field->far_third[i] & 1u)))
                 continue;
             const size_t at = ((size_t)wy * wide * 8u + (size_t)wx) * 4u;
             const uint8_t *lower = s_lower + at, *upper = s_upper + at;

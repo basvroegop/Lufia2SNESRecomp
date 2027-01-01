@@ -185,8 +185,9 @@ typedef struct Lufia2Hd2dField {
     float far_x, far_y;
     /* Outside a tower the land far off is the third layer, whole behind the
      * map, and the picture of it is taken as it is. One byte for a pixel of
-     * the picture: 1 where the tile of that layer lies over the map all the
-     * same (a window, text). NULL on other maps. */
+     * the picture: its lowest bit where the tile of that layer lies over the
+     * map all the same (a window, text), above that the layer's colour there,
+     * also where the game's picture leaves it out. NULL on other maps. */
     const uint8_t *far_third;
 } Lufia2Hd2dField;
 

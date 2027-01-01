@@ -1261,11 +1261,13 @@ static bool HasFarThird(const uint8_t *wram) {
     return Word(wram + FIELD_THIRD_WORD) == FAR_VIEW;
 }
 
-/* Where that layer has a tile over the map: Lufia2Hd2dField's `far_third`. */
+/* Where that layer has a tile over the map, and its colour:
+ * Lufia2Hd2dField's `far_third`. */
 static const uint8_t *ReadFarThird(const Ppu *ppu, unsigned width,
                                    int native_x) {
     static uint8_t over[LUFIA2_HD2D_MAX_WIDTH * LUFIA2_HD2D_HEIGHT];
     const unsigned base = PPU_bgTilemapAdr(ppu, 2);
+    const unsigned chars = PPU_bgTileAdr(ppu, 2);
     const unsigned wide = PPU_bgTilemapWider(ppu, 2) ? 63u : 31u;
     const unsigned high = PPU_bgTilemapHigher(ppu, 2) ? 63u : 31u;
     for (unsigned y = 0; y < LUFIA2_HD2D_HEIGHT; y++) {
@@ -1280,8 +1282,19 @@ static const uint8_t *ReadFarThird(const Ppu *ppu, unsigned width,
                 base + (ty & 31u) * 32u + (tx & 31u) +
                 (tx > 31u ? 0x400u : 0u) +
                 (ty > 31u ? (wide > 31u ? 0x800u : 0x400u) : 0u);
-            over[y * width + x] = PPU_bg3priority(ppu) &&
-                                  (ppu->vram[at & 0x7fffu] & 0x2000u);
+            const uint16_t word = ppu->vram[at & 0x7fffu];
+            unsigned row = (line->vScroll[2] + y + 1u) & 7u;
+            unsigned column =
+                (unsigned)((int)line->hScroll[2] + (int)x - native_x) & 7u;
+            if (word & 0x8000u) row = 7u - row;
+            if (word & 0x4000u) column = 7u - column;
+            const uint16_t planes =
+                ppu->vram[(chars + (word & 0x3ffu) * 8u + row) & 0x7fffu];
+            const unsigned colour = (planes >> (7u - column) & 1u) |
+                                    (planes >> (15u - column) & 1u) << 1;
+            over[y * width + x] = (uint8_t)(
+                (PPU_bg3priority(ppu) && (word & 0x2000u) ? 1u : 0u) |
+                (colour ? (word >> 10 & 7u) * 4u + colour : 0u) << 1);
         }
     }
     return over;
