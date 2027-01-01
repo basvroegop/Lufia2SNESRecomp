@@ -1618,6 +1618,7 @@ static const char kBlitFragment[] =
     "  return 0.92 + 0.05 * sin(u_clock * 7.1 + i * 1.7) +\n" \
     "         0.03 * sin(u_clock * 17.3 + i * 4.1);\n" \
     "}\n" \
+    "vec3 door_glow = vec3(0.0);\n" /* light that no dye swallows */ \
     "vec3 roomlight(vec3 p, vec3 n, bool sprite, bool ao) {\n" \
     "  vec3 light = u_room_ambient;\n" \
     /* High from the front left, over the walls: where they or what \
@@ -1652,6 +1653,7 @@ static const char kBlitFragment[] =
      * that it breaks the shade along the front wall there, the same to \
      * both sides; up to the opening's height. */ \
     "  float core = 0.0;\n" \
+    "  float over = 0.0;\n" \
     "  for (int i = 0; i < u_doors; i++) {\n" \
     "    vec4 dr = u_door[i];\n" \
     "    float py = p.y - u_door_floor[i];\n" \
@@ -1662,13 +1664,19 @@ static const char kBlitFragment[] =
      * on its floor, white: brightest there, the cone round it. */ \
     "    bool bright = dr.w < 0.0;\n" \
     "    dr.w = abs(dr.w);\n" \
+    /* A tower's (half a pixel deeper): its light falls in twice as far; on \
+     * a carpet (a quarter) it glows yellow too, as the map drew it. */ \
+    "    float kind = fract(dr.w);\n" \
+    "    dr.w = floor(dr.w);\n" \
+    "    bool carpet = kind > 0.1 && kind < 0.4;\n" \
+    "    float far = u_door_cone.y * (kind > 0.1 ? 2.0 : 1.0);\n" \
     "    float in_room = max(back - dr.w, 0.0);\n" \
     "    float mid = (dr.x + dr.y) * 0.5;\n" \
     "    float half_w = (dr.y - dr.x) * 0.5 + in_room * u_door_cone.x;\n" \
     "    float soft = 1.5 + in_room * 0.35;\n" \
     "    float cone = 1.0 - smoothstep(half_w - soft, half_w + soft,\n" \
     "                                  abs(p.x - mid));\n" \
-    "    float fade = 1.0 - smoothstep(0.0, u_door_cone.y, in_room);\n" \
+    "    float fade = 1.0 - smoothstep(0.0, far, in_room);\n" \
     "    float up = 1.0 - smoothstep(u_door_light.w - 4.0,\n" \
     "                                u_door_light.w + 4.0, py);\n" \
     "    vec3 to = vec3(mid, u_door_light.w * 0.5, dr.z - dr.w) -\n" \
@@ -1679,6 +1687,15 @@ static const char kBlitFragment[] =
     "    if (bright)\n" \
     "      core += (sprite ? 0.15 : max(n.y, 0.0)) * cone * up *\n" \
     "              (1.0 - smoothstep(-dr.w * 0.5, 24.0, back - dr.w));\n" \
+    /* To be seen where the room is lit already too. */ \
+    "    if (kind > 0.1) over = max(over, cone * fade * up *\n" \
+    "        (sprite ? 0.08 : 0.55 * max(facing, n.y)));\n" \
+    "    if (carpet) door_glow += mix(vec3(0.16, 0.03, 0.004),\n" \
+    "        vec3(0.42, 0.24, 0.05), 1.0 - smoothstep(0.0, dr.w, back)) *\n" \
+    "        (cone * up *\n" \
+    "        (sprite ? 0.1 : max(n.y, 0.0)) *\n" \
+    "        (1.0 - smoothstep(0.0, dr.w + 32.0, back)));\n" \
+    "    if (kind > 0.1 && !sprite) facing = max(facing, n.y);\n" \
     "    light += u_door_light.rgb * (cone * fade * up * facing);\n" \
     "  }\n" \
     "  vec3 d = u_window_dir;\n" \
@@ -1726,7 +1743,7 @@ static const char kBlitFragment[] =
     "  float occ = ao ? max(1.0 - u_ao * closeby(p, n), 0.0) : 1.0;\n" \
     /* Nowhere in a room brighter than in the sun out of doors, but on the \
      * doorstep of a cave's room. */ \
-    "  vec3 f = occ * min(light, vec3(1.04)) + 1.1 * core;\n" \
+    "  vec3 f = occ * min(light, vec3(1.04 + over)) + 1.1 * core;\n" \
     "  return f * f;\n" \
     "}\n" \
     /* The light on a face, as a factor on linear colour. n is the face's
@@ -2041,6 +2058,7 @@ static const char kTownFragment[] =
     "        }\n"
     "    }\n"
     "    lin *= light;\n"
+    "    lin += door_glow;\n"
     "  }\n"
     "  o_colour = town_finish(lin, v_wp);\n"
     "}\n";
@@ -2137,6 +2155,7 @@ static const char kTownActorFragment[] =
     "  vec3 lin = rgb * rgb;\n"
     "  if (u_plain < 0.5)\n"
     "    lin *= sunshine(v_wp, vec3(0.0, 0.0, 1.0), true, false);\n"
+    "  lin += door_glow;\n"
     /* A pillar's faces that look aside: a shade darker. */
     "  lin *= 1.0 - v_a.z;\n"
     "  o_colour = town_finish(lin, v_wp);\n"
