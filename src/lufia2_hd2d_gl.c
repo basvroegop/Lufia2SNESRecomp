@@ -7149,7 +7149,10 @@ static bool DrawTown(const Lufia2Hd2dScene *scene,
         focus[0] = ndc[1] * 0.5f + 0.5f;
         focus[1] = 0.10f;
         focus[2] = 0.36f;
-        focus[3] = 0.0085f * (float)s_gl.height;
+        /* The outside of a tower is seen from the side: all of it is as far
+         * away, and sharp (user, 2027-01-01). */
+        focus[3] = ground->far_third ? 0.0f
+                                     : 0.0085f * (float)s_gl.height;
     }
     /* No distance to haze over in a room, and no sun to glow. */
     const float haze[4] = {dist * 0.95f, dist * 2.3f, room ? 0.0f : 0.55f,
